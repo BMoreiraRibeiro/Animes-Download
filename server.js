@@ -1,5 +1,4 @@
 const express = require('express');
-const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
 const { spawn, exec } = require('child_process');
@@ -11,16 +10,26 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 // Middleware
-app.use(cors());
 app.use(bodyParser.json());
+// Títulos/nomes de pasta vindos do cliente viram caminhos em disco: recusar segmentos '..' (evita sair da pasta de downloads)
+const NAME_KEYS = ['title', 'titles', 'ids', 'safeFolderName', 'originalTitle', 'animeTitle', 'folderNames'];
+app.use('/api', (req, res, next) => {
+    const values = [...NAME_KEYS.map(k => req.body && req.body[k]), req.query.title].flat();
+    if (values.some(v => typeof v === 'string' && /(^|[\\/])\.\.([\\/]|$)/.test(v))) {
+        return res.status(400).json({ error: 'Nome inválido' });
+    }
+    next();
+});
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Constants
-const ANIME_LIST_FILE = path.join(__dirname, 'anime-list.txt');
-const CONFIG_FILE = path.join(__dirname, 'config.json');
-const STATUS_FILE = path.join(__dirname, 'download-status.json');
-const QUEUE_FILE = path.join(__dirname, 'download-queue.json');
-const IMAGES_CACHE_FILE = path.join(__dirname, 'anime-images-cache.json');
+// DATA_DIR: onde ficam lista, config, estado e filas (em Docker é um volume); por omissão a pasta da app
+const DATA_DIR = process.env.DATA_DIR || __dirname;
+const ANIME_LIST_FILE = path.join(DATA_DIR, 'anime-list.txt');
+const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+const STATUS_FILE = path.join(DATA_DIR, 'download-status.json');
+const QUEUE_FILE = path.join(DATA_DIR, 'download-queue.json');
+const IMAGES_CACHE_FILE = path.join(DATA_DIR, 'anime-images-cache.json');
 
 // Adicione esta constante no início do arquivo com outros mapeamentos de constantes
 const ANIME_ALIASES = {
@@ -38,11 +47,11 @@ const activeDownloadProcesses = new Map(); // Map<animeTitle, childProcess>
 // Função para limpar ficheiros temporários antigos
 function cleanupTempFiles() {
     try {
-        const files = fs.readdirSync(__dirname);
+        const files = fs.readdirSync(DATA_DIR);
         const tempFiles = files.filter(f => f.startsWith('temp-') && f.endsWith('.txt'));
         
         tempFiles.forEach(file => {
-            const filePath = path.join(__dirname, file);
+            const filePath = path.join(DATA_DIR, file);
             try {
                 fs.unlinkSync(filePath);
                 console.log(`Ficheiro temporário removido: ${file}`);
@@ -71,7 +80,7 @@ try {
     config = {
         defaultQuality: 'HD',
         startFromEpisode: 1,
-        downloadFolder: path.join(__dirname, 'downloads')
+        downloadFolder: (process.env.DOWNLOAD_FOLDER || path.join(__dirname, 'downloads'))
     };
     
     // Salvar configurações padrão
@@ -79,7 +88,7 @@ try {
 }
 
 // Garantir que a pasta de downloads existe (variáveis em runtime, atualizáveis via /api/config)
-let DOWNLOAD_FOLDER = config.downloadFolder || path.join(__dirname, 'downloads');
+let DOWNLOAD_FOLDER = config.downloadFolder || (process.env.DOWNLOAD_FOLDER || path.join(__dirname, 'downloads'));
 function ensureDownloadFolder(folder) {
     try {
         if (!fs.existsSync(folder)) {
@@ -1125,7 +1134,7 @@ async function startEpisodeTooHigh(title, url, startEpisode) {
 // seguintes esperam aqui, por ordem. A fila e o download em curso ficam em disco (server-queue.json):
 // se o servidor reiniciar ou o downloader falhar, o anime é retomado — os episódios já descarregados são
 // saltados e o episódio interrompido continua dos segmentos que já tinha.
-const QUEUE_STATE_FILE = path.join(__dirname, 'server-queue.json');
+const QUEUE_STATE_FILE = path.join(DATA_DIR, 'server-queue.json');
 const MAX_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 30000;
 const downloadQueue = [];            // [{ title, quality, startEpisode, attempts }]
@@ -1381,7 +1390,7 @@ app.post('/api/cancel-download', (req, res) => {
             
             // Limpar a fila de downloads do status
             try {
-                const statusPath = path.join(__dirname, 'download-status.json');
+                const statusPath = path.join(DATA_DIR, 'download-status.json');
                 if (fs.existsSync(statusPath)) {
                     const status = JSON.parse(fs.readFileSync(statusPath, 'utf8'));
                     status.current = null;
@@ -1392,7 +1401,7 @@ app.post('/api/cancel-download', (req, res) => {
                 }
                 
                 // Limpar também o arquivo download-queue.json
-                const queuePath = path.join(__dirname, 'download-queue.json');
+                const queuePath = path.join(DATA_DIR, 'download-queue.json');
                 if (fs.existsSync(queuePath)) {
                     fs.writeFileSync(queuePath, JSON.stringify({ episodes: [], currentAnime: null, lastUpdate: new Date().toISOString() }, null, 2));
                     console.log(`[CANCEL ALL] Arquivo download-queue.json limpo`);
@@ -1453,7 +1462,7 @@ app.post('/api/cancel-download', (req, res) => {
             
             // Limpar a fila de downloads do status
             try {
-                const statusPath = path.join(__dirname, 'download-status.json');
+                const statusPath = path.join(DATA_DIR, 'download-status.json');
                 if (fs.existsSync(statusPath)) {
                     const status = JSON.parse(fs.readFileSync(statusPath, 'utf8'));
                     
@@ -1467,7 +1476,7 @@ app.post('/api/cancel-download', (req, res) => {
                 }
                 
                 // Limpar também o arquivo download-queue.json
-                const queuePath = path.join(__dirname, 'download-queue.json');
+                const queuePath = path.join(DATA_DIR, 'download-queue.json');
                 if (fs.existsSync(queuePath)) {
                     fs.writeFileSync(queuePath, JSON.stringify({ episodes: [], currentAnime: null, lastUpdate: new Date().toISOString() }, null, 2));
                     console.log(`[CANCEL] Arquivo download-queue.json limpo`);

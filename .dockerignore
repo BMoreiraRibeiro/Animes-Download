@@ -1,0 +1,10 @@
+node_modules
+.git
+data
+downloads
+*.log
+config.json
+anime-list.txt
+download-*.json
+server-queue.json
+anime-images-cache.json

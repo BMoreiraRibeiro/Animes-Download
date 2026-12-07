@@ -5,11 +5,12 @@ const sanitize = require('sanitize-filename');
 const { getSeriesEpisodes, SITE_URL, USER_AGENT, apiGet, idFromUrl, episodeIdFromUrl, isSeriesUrl, searchAnimes } = require('./animefire');
 
 // Configurações
+const DATA_DIR = process.env.DATA_DIR || __dirname;
 let DOWNLOAD_FOLDER;
-const ANIME_LIST_FILE = process.env.ANIME_LIST_FILE || path.join(__dirname, 'anime-list.txt');
-const CONFIG_FILE = path.join(__dirname, 'config.json');
-const STATUS_FILE = path.join(__dirname, 'download-status.json');
-const QUEUE_FILE = path.join(__dirname, 'download-queue.json');
+const ANIME_LIST_FILE = process.env.ANIME_LIST_FILE || path.join(DATA_DIR, 'anime-list.txt');
+const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+const STATUS_FILE = path.join(DATA_DIR, 'download-status.json');
+const QUEUE_FILE = path.join(DATA_DIR, 'download-queue.json');
 
 // Sistema de fila de episódios para downloads
 const episodeQueue = {
@@ -31,7 +32,7 @@ const downloadStatus = {
 const DEFAULT_CONFIG = {
     defaultQuality: 'HD', // Pode ser 'HD' ou 'SD'
     startFromEpisode: 1,  // Começar do episódio 1 por padrão
-    downloadFolder: path.join(__dirname, 'downloads') // Pasta padrão para downloads
+    downloadFolder: (process.env.DOWNLOAD_FOLDER || path.join(__dirname, 'downloads')) // Pasta padrão para downloads
 };
 
 // Carregar configurações
