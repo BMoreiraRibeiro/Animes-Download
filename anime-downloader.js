@@ -768,14 +768,14 @@ async function findAnime(animeName) {
         const results = (await apiGet(`/animes/pesquisar?q=${encodeURIComponent(animeName.trim())}`))
             .map(a => ({
                 title: Object.values(a.titles)[0],
-                allTitles: Object.values(a.titles).join(' '),
                 url: `${SITE_URL}/anime/${a.id}`
             }));
         if (results.length === 0) return null;
 
         const searchTerms = animeName.toLowerCase().split(/\s+/);
-        results.sort((a, b) => calculateRelevance(b.allTitles.toLowerCase(), searchTerms) -
-                               calculateRelevance(a.allTitles.toLowerCase(), searchTerms));
+        const score = (r) => (r.title.toLowerCase() === animeName.trim().toLowerCase() ? 1000 : 0) -
+                             r.title.length + calculateRelevance(r.title.toLowerCase(), searchTerms);
+        results.sort((a, b) => score(b) - score(a));
         return { title: results[0].title, url: results[0].url };
     } catch (error) {
         console.error('Erro ao buscar anime:', error.message);
