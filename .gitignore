@@ -14,6 +14,7 @@ temp-*.txt
 anime-images-cache.json
 download-status.json
 download-queue.json
+server-queue.json
 
 # User configuration and data
 config.json

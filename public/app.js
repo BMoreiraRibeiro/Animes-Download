@@ -94,42 +94,12 @@ let selectedAnimes = new Set();
 let currentDownloadingAnime = null; // Track the anime currently being downloaded
 let modalOpenedAt = null; // Track when the modal was opened
 
-// Detect if the page background is pure black and apply a dark theme when
-// the user/system is NOT already in dark mode. This covers the request:
-// "o fundo da pagina é preto, senão for dark mode, muda para um tema dark"
-function checkAndApplyDarkTheme() {
-    try {
-        const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-        const computedBg = getComputedStyle(document.body).backgroundColor || '';
-
-        // If user already prefers dark, nothing to do
-        if (prefersDark) return;
-
-        // Normalize and check for pure black (rgb(0, 0, 0))
-        const rgbMatch = computedBg.match(/rgb\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/i);
-        let isPureBlack = false;
-        if (rgbMatch) {
-            const r = parseInt(rgbMatch[1], 10);
-            const g = parseInt(rgbMatch[2], 10);
-            const b = parseInt(rgbMatch[3], 10);
-            isPureBlack = (r === 0 && g === 0 && b === 0);
-        } else {
-            // Some environments might return 'black' or '#000'
-            const normalized = computedBg.trim().toLowerCase();
-            if (normalized === 'black' || normalized === '#000' || normalized === '#000000') {
-                isPureBlack = true;
-            }
-        }
-
-        if (isPureBlack) {
-            document.body.classList.add('dark-theme');
-            // Also set on documentElement for selectors that might target it
-            document.documentElement.classList.add('dark-theme');
-            console.debug('[theme] Applied dark-theme because page background is pure black and no prefers-color-scheme: dark');
-        }
-    } catch (err) {
-        console.warn('[theme] Error while checking/applying dark theme:', err);
-    }
+// Modo escuro: Bootstrap 5.3 (data-bs-theme); a escolha fica guardada no browser
+function applyTheme(theme) {
+    document.documentElement.setAttribute('data-bs-theme', theme);
+    localStorage.setItem('theme', theme);
+    const icon = document.querySelector('#theme-toggle i');
+    if (icon) icon.className = theme === 'dark' ? 'bi bi-sun-fill' : 'bi bi-moon-stars-fill';
 }
 
 // ========== Toast Functions ==========
@@ -439,6 +409,56 @@ async function loadTop10() {
 
 async function loadFeatured() {
     await loadAnimeList('featured', 'featured-list', 12);
+}
+
+// ===== Os meus animes: estado e episódios descarregados =====
+const escapeHtml = (t) => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const totalEpisodesCache = {}; // título -> último episódio existente
+
+async function loadMine() {
+    const list = document.getElementById('mine-list');
+    try {
+        const [animes, status] = await Promise.all([
+            fetch(ANIMES_URL).then(r => r.json()),
+            fetch(DOWNLOAD_STATUS_URL).then(r => r.json())
+        ]);
+        if (!animes.length) {
+            list.innerHTML = '<tr><td colspan="4" class="text-center text-muted">Ainda não adicionaste animes.</td></tr>';
+            return;
+        }
+        // total de episódios no site (em cache; o servidor também guarda 10 min)
+        await Promise.all(animes.filter(a => !(a.title in totalEpisodesCache)).map(async a => {
+            try {
+                const params = new URLSearchParams({ title: a.displayTitle, url: a.animeUrl || '' });
+                totalEpisodesCache[a.title] = (await (await fetch(`${API_URL}/anime-info?${params}`)).json()).lastEpisode || 0;
+            } catch (e) { totalEpisodesCache[a.title] = 0; }
+        }));
+
+        const cur = status.current;
+        list.innerHTML = animes.map(a => {
+            const total = totalEpisodesCache[a.title] || 0;
+            const done = a.episodes.filter(e => !e.isUrl).length;
+            const queued = (status.queue || []).some(q => q.name === a.title);
+            let state, cls;
+            if (cur && cur.name === a.title) {
+                const d = cur.details || {};
+                state = `${formatStatusText(cur.status)}${d.currentEpisode ? ` (ep. ${d.currentEpisode}/${d.totalEpisodes}${d.downloadPercent ? `, ${d.downloadPercent}%` : ''})` : ''}`;
+                cls = cur.status.startsWith('error') ? 'danger' : 'primary';
+            } else if (queued) { state = 'Na fila'; cls = 'info'; }
+            else if (total && done >= total) { state = 'Completo'; cls = 'success'; }
+            else if (done > 0) { state = 'Incompleto'; cls = 'warning'; }
+            else { state = 'Por descarregar'; cls = 'secondary'; }
+            const pct = total ? Math.min(100, Math.round(done / total * 100)) : 0;
+            return `<tr>
+                <td>${escapeHtml(a.displayTitle)}<div class="small text-muted ms-0">desde o ep. ${a.startEpisode}</div></td>
+                <td><span class="badge text-bg-${cls}">${escapeHtml(state)}</span></td>
+                <td><div class="progress" style="height:8px"><div class="progress-bar bg-success" style="width:${pct}%"></div></div>
+                    <small>${done}${total ? ` / ${total}` : ''}</small></td>
+                <td>${escapeHtml(a.quality)}</td></tr>`;
+        }).join('');
+    } catch (err) {
+        list.innerHTML = `<tr><td colspan="4" class="text-danger">Erro ao carregar: ${escapeHtml(err.message)}</td></tr>`;
+    }
 }
 
 async function loadLatest() {
@@ -774,12 +794,6 @@ async function loadArchived() {
 // Buscar imagem para um anime
 async function searchAnimeImage(animeTitle) {
     try {
-        // Caso especial para Re:Zero
-        if (animeTitle.toLowerCase().includes('re:zero') || 
-            animeTitle.toLowerCase().includes('re-zero')) {
-            return 'https://animefire.plus/img/animes/re-zero-kara-hajimeru-isekai-seikatsu-3rd-season-large.webp';
-        }
-        
         // Tentar obter uma imagem através da API
         const response = await fetch(`${API_URL}/search-image?title=${encodeURIComponent(animeTitle)}`);
         
@@ -1007,14 +1021,6 @@ function renderAnimes() {
         // Usar displayTitle (sem hífens) para exibição
         const animeTitle = anime.displayTitle || anime.title.replace(/-/g, ' ');
         
-        // Caso especial para Re:Zero
-        if ((anime.title.toLowerCase().includes('re:zero') || 
-             anime.title.toLowerCase().includes('re-zero')) && 
-            !anime.imageUrl) {
-            // Imagem hardcoded para Re:Zero
-            anime.imageUrl = 'https://animefire.plus/img/animes/re-zero-kara-hajimeru-isekai-seikatsu-3rd-season-large.webp';
-        }
-        
         // Determinar como exibir o anime (com imagem ou placeholder)
         const imageSection = anime.imageUrl ? 
             `<div class="anime-card-img" style="background-image: url('${anime.imageUrl}')">
@@ -1182,8 +1188,9 @@ confirmDownloadBtn.addEventListener('click', async () => {
             throw new Error(err.message || 'Erro ao iniciar download');
         }
 
+        const started = await res.json();
         downloadModal.hide();
-        showAlert('Download iniciado com as configurações selecionadas', 'success');
+        showAlert(started.queued ? 'Download adicionado à fila (começa quando o atual terminar)' : 'Download iniciado com as configurações selecionadas', 'success');
 
         // Abrir modal de progresso e iniciar polling do status
         openProgressModal();
@@ -1364,11 +1371,11 @@ function renderDownloadStatusInModal(status) {
 
     // Queue
     if (status.queue && status.queue.length > 0) {
-        modalQueueList.innerHTML = status.queue.map(item => {
+        modalQueueList.innerHTML = status.queue.map((item, i) => {
             const title = (item.name || item.title || '').replace(/-/g, ' ');
             const badge = item.quality ? `<span class="badge bg-secondary ms-2">${item.quality}</span>` : '';
             const extra = item.startEpisode ? `<small class="text-muted ms-2">desde ep. ${item.startEpisode}</small>` : '';
-            return `<li class="list-group-item d-flex justify-content-between align-items-center">${title}${badge}${extra}</li>`;
+            return `<li class="list-group-item d-flex justify-content-between align-items-center"><span><strong>${i + 1}.</strong> ${title}</span><span>${badge}${extra}</span></li>`;
         }).join('');
     } else if (status.episodeQueue && status.episodeQueue.episodes && status.episodeQueue.episodes.length > 0) {
         // Mostrar fila de episódios do anime atual
@@ -1399,6 +1406,28 @@ function renderDownloadStatusInModal(status) {
     }
 }
 
+// Limita o "Episódio Inicial" ao último episódio existente (consulta o site pelo nome/URL)
+let lastEpisode = null;
+async function updateLastEpisode() {
+    const title = animeTitleInput.value.trim();
+    const hint = document.getElementById('anime-last-episode');
+    lastEpisode = null;
+    animeStartEpisodeInput.removeAttribute('max');
+    hint.textContent = '';
+    if (!title && !animeUrlInput.value.trim()) return;
+    try {
+        const params = new URLSearchParams({ title, url: animeUrlInput.value.trim() });
+        const info = await (await fetch(`${API_URL}/anime-info?${params}`)).json();
+        if (info.lastEpisode) {
+            lastEpisode = info.lastEpisode;
+            animeStartEpisodeInput.max = lastEpisode;
+            hint.textContent = `Último episódio existente: ${lastEpisode}`;
+        }
+    } catch (e) { /* sem resposta do site: não limita */ }
+}
+animeTitleInput.addEventListener('change', updateLastEpisode);
+animeUrlInput.addEventListener('change', updateLastEpisode);
+
 // Open anime modal for add/edit
 function openAnimeModal(anime = null, prefilledUrl = null, prefilledTitle = null) {
     isEditing = !!anime;
@@ -1423,6 +1452,7 @@ function openAnimeModal(anime = null, prefilledUrl = null, prefilledTitle = null
     }
     
     animeModal.show();
+    updateLastEpisode();
 }
 
 // Save anime
@@ -1441,6 +1471,11 @@ async function saveAnime() {
     
     if (!animeData.title) {
         alert('Por favor, informe o nome do anime');
+        return;
+    }
+    
+    if (lastEpisode && animeData.startEpisode > lastEpisode) {
+        showToast(`O último episódio existente é o ${lastEpisode}`, 'warning', 'Aviso');
         return;
     }
     
@@ -1866,32 +1901,23 @@ function showAlert(message, type = 'info') {
 
 // Event listeners
 document.addEventListener('DOMContentLoaded', () => {
-    // Carregar lista de destaques por padrão
+    // Carregar as 3 listas uma vez ao abrir a página (só um refresh completo as atualiza)
     loadFeatured();
+    loadTop10();
+    loadLatest();
     loadAnimes();
     loadConfig();
-    // Apply dark theme automatically if the page background is pure black
-    // and the user does not explicitly prefer dark mode.
-    if (typeof checkAndApplyDarkTheme === 'function') {
-        checkAndApplyDarkTheme();
-        // Run again shortly after to cover late-applied styles
-        setTimeout(checkAndApplyDarkTheme, 500);
-    }
+    applyTheme(document.documentElement.getAttribute('data-bs-theme') || 'light');
+    document.getElementById('theme-toggle').addEventListener('click', () => {
+        applyTheme(document.documentElement.getAttribute('data-bs-theme') === 'dark' ? 'light' : 'dark');
+    });
     
-    // Event listeners para as abas - carregar conteúdo ao clicar
-    const featuredTab = document.getElementById('featured-tab');
-    const top10Tab = document.getElementById('top10-tab');
-    const latestTab = document.getElementById('latest-tab');
-    
-    if (featuredTab) {
-        featuredTab.addEventListener('shown.bs.tab', () => loadFeatured());
-    }
-    if (top10Tab) {
-        top10Tab.addEventListener('shown.bs.tab', () => loadTop10());
-    }
-    if (latestTab) {
-        latestTab.addEventListener('shown.bs.tab', () => loadLatest());
-    }
+    // "Os meus animes": atualiza ao abrir o separador, no botão, e a cada 5 s só enquanto está visível
+    document.getElementById('mine-tab').addEventListener('shown.bs.tab', loadMine);
+    document.getElementById('mine-refresh').addEventListener('click', loadMine);
+    setInterval(() => {
+        if (document.getElementById('mine-content').classList.contains('active') && !document.hidden && homeView.style.display !== 'none') loadMine();
+    }, 5000);
     
     addAnimeBtn.addEventListener('click', () => openAnimeModal());
     downloadAllBtn.addEventListener('click', startDownloadAll);

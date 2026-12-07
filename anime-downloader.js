@@ -1,17 +1,16 @@
 const axios = require('axios');
-const cheerio = require('cheerio');
 const fs = require('fs');
 const path = require('path');
-const https = require('https');
 const sanitize = require('sanitize-filename');
+const { getSeriesEpisodes, SITE_URL, USER_AGENT, apiGet, idFromUrl, episodeIdFromUrl, isSeriesUrl, searchAnimes } = require('./animefire');
 
 // Configurações
+const DATA_DIR = process.env.DATA_DIR || __dirname;
 let DOWNLOAD_FOLDER;
-const ANIME_LIST_FILE = process.env.ANIME_LIST_FILE || path.join(__dirname, 'anime-list.txt');
-const CONFIG_FILE = path.join(__dirname, 'config.json');
-const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36';
-const STATUS_FILE = path.join(__dirname, 'download-status.json');
-const QUEUE_FILE = path.join(__dirname, 'download-queue.json');
+const ANIME_LIST_FILE = process.env.ANIME_LIST_FILE || path.join(DATA_DIR, 'anime-list.txt');
+const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+const STATUS_FILE = path.join(DATA_DIR, 'download-status.json');
+const QUEUE_FILE = path.join(DATA_DIR, 'download-queue.json');
 
 // Sistema de fila de episódios para downloads
 const episodeQueue = {
@@ -33,7 +32,7 @@ const downloadStatus = {
 const DEFAULT_CONFIG = {
     defaultQuality: 'HD', // Pode ser 'HD' ou 'SD'
     startFromEpisode: 1,  // Começar do episódio 1 por padrão
-    downloadFolder: path.join(__dirname, 'downloads') // Pasta padrão para downloads
+    downloadFolder: (process.env.DOWNLOAD_FOLDER || path.join(__dirname, 'downloads')) // Pasta padrão para downloads
 };
 
 // Carregar configurações
@@ -143,15 +142,27 @@ if (!fs.existsSync(CONFIG_FILE)) {
 }
 
 // Configurar manipuladores de eventos para terminar graciosamente
-process.on('SIGINT', cleanup);
-process.on('SIGTERM', cleanup);
+process.on('SIGINT', () => cleanup());
+process.on('SIGTERM', () => cleanup());
 process.on('uncaughtException', (error) => {
     console.error('Erro não tratado:', error);
-    cleanup();
+    cleanup(1); // código != 0: o servidor tenta de novo
 });
 
+// Se o servidor que nos lançou morrer, terminar também (o servidor retoma o download no arranque)
+if (process.env.PARENT_PID) {
+    const parentPid = parseInt(process.env.PARENT_PID, 10);
+    setInterval(() => {
+        try { process.kill(parentPid, 0); } catch (e) { console.log('Servidor terminou; a sair.'); process.exit(3); }
+    }, 5000).unref();
+}
+
+// Episódios que falharam mesmo após repetições: o servidor vê o código 2 e tenta de novo o anime mais tarde
+let failedEpisodes = 0;
+process.on('exit', () => { if (failedEpisodes && !process.exitCode) process.exitCode = 2; });
+
 // Função para limpeza quando o programa é interrompido
-function cleanup() {
+function cleanup(exitCode = 0) {
     console.log('\nPrograma interrompido.');
     
     // Limpar a fila quando o processo for cancelado
@@ -167,7 +178,7 @@ function cleanup() {
     saveDownloadStatus();
     
     console.log('Download cancelado. Encerrando programa.');
-    process.exit(0);
+    process.exit(exitCode);
 }
 
 // Função para normalizar nomes de animes para pesquisa e armazenamento
@@ -186,6 +197,9 @@ function normalizeAnimeNameForSearch(name) {
 // Função principal
 async function main() {
     try {
+        // Lançado pelo servidor: a fila/retoma é gerida por ele (server-queue.json); uma fila antiga deste ficheiro não manda
+        if (process.env.DOWNLOAD_SINGLE_ANIME || process.env.DOWNLOAD_ANIME_FILTER) clearQueue();
+        
         // Verificar se há uma fila de episódios pendente para retomar
         if (episodeQueue.episodes.length > 0 && episodeQueue.currentAnime) {
             console.log('\n╔════════════════════════════════════════════════════════╗');
@@ -350,22 +364,9 @@ async function main() {
     }
 }
 
-// Função para normalizar nomes de animes para pesquisa (mesma do server.js)
-function normalizeAnimeNameForSearch(name) {
-    return name
-        .trim()
-        .toLowerCase()
-        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^\w\s-]/g, '') 
-        .replace(/\s+/g, '-')     
-        .replace(/-+$/, '');      
-}
-
 // Função para processar cada anime
 async function processAnime(animeEntry) {
     try {
-        // Nome normalizado para busca (já deve estar normalizado no arquivo, mas para garantir...)
-        const searchName = normalizeAnimeNameForSearch(animeEntry.name);
         // Nome para exibição (com espaços em vez de hífens)
         const displayName = animeEntry.name.replace(/-/g, ' ');
         
@@ -376,41 +377,12 @@ async function processAnime(animeEntry) {
         
         let animeInfo;
         
-        // Se temos uma URL direta, usá-la em vez de buscar
-        if (animeEntry.animeUrl) {
+        // URL antiga (animefire.plus) já não existe: só usamos URLs /anime/<id>, senão pesquisamos pelo nome
+        if (isSeriesUrl(animeEntry.animeUrl)) {
             console.log(`Usando URL fornecida: ${animeEntry.animeUrl}`);
-            // Normalizar URLs que apontam para um episódio único -> tentar converter para a página da série
-            try {
-                const providedUrl = animeEntry.animeUrl;
-                let normalizedUrl = providedUrl;
-
-                // Se a URL JÁ termina em "-todos-os-episodios", não normalizar novamente
-                if (providedUrl.toLowerCase().includes('-todos-os-episodios')) {
-                    console.log(`URL já aponta para página de séries, usando diretamente.`);
-                    normalizedUrl = providedUrl;
-                } else {
-                    // Se é uma URL do tipo /animes/<slug>/<num> ou termina com /<num>, converter para /animes/<slug>-todos-os-episodios
-                    const m = providedUrl.match(/^(https?:\/\/[^\/]+\/animes\/)([^\/]+)(?:\/(?:episodio\/)?(\d+))?\/?$/i);
-                    if (m) {
-                        const base = m[1];
-                        const slug = m[2];
-                        // Construir a URL da página de todos os episódios
-                        normalizedUrl = `${base}${slug}-todos-os-episodios`;
-                        console.log(`Normalizando URL de episódio -> página da série: ${normalizedUrl}`);
-                    }
-                }
-
-                animeInfo = {
-                    title: displayName,
-                    url: normalizedUrl
-                };
-            } catch (err) {
-                console.log(`Erro ao normalizar URL fornecida: ${err.message}. Usando a URL original.`);
-                animeInfo = { title: displayName, url: animeEntry.animeUrl };
-            }
+            animeInfo = { title: displayName, url: animeEntry.animeUrl };
         } else {
-            // Buscar informações do anime usando o nome normalizado
-            animeInfo = await findAnime(searchName);
+            animeInfo = await findAnime(displayName);
         }
         
         if (!animeInfo) {
@@ -617,8 +589,17 @@ IconIndex=0
         
         // Baixar o arquivo
         try {
-            // Baixar para arquivo temporário
-            await downloadFile(selectedLink.url, tempFilePath, animeEntry.name);
+            // Baixar para arquivo temporário; em falha tenta de novo (o .temp guarda os segmentos já descarregados)
+            for (let attempt = 1; ; attempt++) {
+                try {
+                    await downloadHls(selectedLink.url, tempFilePath, animeEntry.name);
+                    break;
+                } catch (err) {
+                    if (attempt === 3) throw err;
+                    console.log(`Falha no episódio ${episodeNumber} (${err.message}); nova tentativa ${attempt + 1}/3 em ${attempt * 10}s`);
+                    await new Promise(r => setTimeout(r, attempt * 10000));
+                }
+            }
             
             // Verificar se o arquivo temporário foi baixado corretamente
             const fileStats = fs.statSync(tempFilePath);
@@ -651,10 +632,8 @@ IconIndex=0
                 episodeNumber: episodeNumber
             });
             
-            // Limpar arquivo temporário se existir
-            if (fs.existsSync(tempFilePath)) {
-                fs.unlinkSync(tempFilePath);
-            }
+            // O .temp (e o .part) ficam: a próxima tentativa continua de onde parou
+            failedEpisodes++;
             
             // Limpar arquivo final se existir (parcialmente)
             if (fs.existsSync(filePath)) {
@@ -756,298 +735,110 @@ function updateProgress(animeName, status, percent, error = null, details = {}) 
 // Função para buscar o anime pelo nome
 async function findAnime(animeName) {
     try {
-        // Formatar o nome para URL
-        const searchTerm = animeName.trim()
-                                  .toLowerCase()
-                                  .normalize('NFD').replace(/[\u0300-\u036f]/g, '') // Remove acentos
-                                  .replace(/[^\w\s-]/g, '')
-                                  .replace(/\s+/g, '-');
-        
-        // Método 1: Tentar pesquisa no site
-        const searchUrl = `https://animefire.plus/pesquisar/${encodeURIComponent(searchTerm)}`;
-        
-        console.log(`Pesquisando em: ${searchUrl}`);
-        
-        const response = await axios.get(searchUrl, {
-            headers: { 'User-Agent': USER_AGENT }
-        });
-        
-        const $ = cheerio.load(response.data);
-        
-        // Buscar resultados na página
-        const results = [];
-        
-        // Tentar com o seletor específico .minWDanime
-        $('.minWDanime').each((index, element) => {
-            const title = $(element).find('.text-block h3.animeTitle').text().trim();
-            const url = $(element).find('a').attr('href');
-            
-            if (title && url) {
-                results.push({ title, url });
-            }
-        });
-        
-        // Se não encontrou nada, tentar seletores alternativos
-        if (results.length === 0) {
-            // Tentar cards de anime genéricos
-            $('.card, .card-anime').each((index, element) => {
-                const title = $(element).find('h3, .animeTitle, .title').text().trim();
-                const url = $(element).find('a').attr('href');
-                
-                if (title && url) {
-                    results.push({ title, url });
-                }
-            });
-            
-            // Último recurso: links que parecem ser de animes
-            if (results.length === 0) {
-                $('a[href*="/animes/"]').each((index, element) => {
-                    const url = $(element).attr('href');
-                    const title = $(element).text().trim() || $(element).attr('title');
-                    
-                    if (title && url) {
-                        results.push({ title, url });
-                    }
-                });
-            }
-        }
-        
-        // Se encontrou resultados, retorna o mais relevante
-        if (results.length > 0) {
-            // Classificar por relevância (comparando com o nome do anime)
-            const searchTerms = animeName.toLowerCase().split(/\s+/);
-            
-            results.sort((a, b) => {
-                const relevanceA = calculateRelevance(a.title.toLowerCase(), searchTerms);
-                const relevanceB = calculateRelevance(b.title.toLowerCase(), searchTerms);
-                return relevanceB - relevanceA;
-            });
-            
-            return results[0];
-        }
-        
-        // Método 2: Tentar URL direta se a pesquisa não encontrou resultados
-        console.log('Pesquisa não encontrou resultados. Tentando URL direta...');
-        
-    // Evitar hifens duplicados antes de acrescentar o sufixo
-    const cleanSearchTerm = searchTerm.replace(/-+$/g, '');
-    const directUrl = `https://animefire.plus/animes/${cleanSearchTerm}-todos-os-episodios`;
-        
-        try {
-            const directResponse = await axios.get(directUrl, {
-                headers: { 'User-Agent': USER_AGENT }
-            });
-            
-            if (directResponse.status === 200) {
-                const $direct = cheerio.load(directResponse.data);
-                const title = $direct('title').text().split('-')[0].trim() || animeName;
-                
-                return { title, url: directUrl };
-            }
-        } catch (error) {
-            console.log('URL direta não funcionou');
-        }
-        
-        return null;
+        console.log(`Pesquisando "${animeName}" na API do site`);
+        const best = (await searchAnimes(animeName))[0];
+        return best ? { title: best.title, url: best.url } : null;
     } catch (error) {
         console.error('Erro ao buscar anime:', error.message);
         return null;
     }
 }
 
-// Função para obter os episódios do anime
+// Função para obter os episódios do anime (ordenados; o URL termina no id do episódio)
 async function getEpisodes(animeUrl) {
     try {
-        const response = await axios.get(animeUrl, {
-            headers: { 'User-Agent': USER_AGENT }
-        });
-        
-        const $ = cheerio.load(response.data);
-        const episodes = [];
-        
-        // Tentar diversos seletores para encontrar os episódios
-        // 1. Seletor original
-        $('.div_video_list a').each((index, element) => {
-            const title = $(element).text().trim();
-            const url = $(element).attr('href');
-            
-            if (url) {
-                episodes.push({ title: title || `Episódio ${index + 1}`, url });
-            }
-        });
-        
-        // 2. Seletor alternativo se o primeiro não funcionar
-        if (episodes.length === 0) {
-            $('a[href*="/episodio/"]').each((index, element) => {
-                const title = $(element).text().trim();
-                const url = $(element).attr('href');
-                
-                if (url && !episodes.some(ep => ep.url === url)) {
-                    episodes.push({ title: title || `Episódio ${index + 1}`, url });
-                }
-            });
-        }
-        
-        // Ordenar episódios (ordem crescente)
-        episodes.sort((a, b) => {
-            const numA = extractEpisodeNumber(a.title, a.url);
-            const numB = extractEpisodeNumber(b.title, b.url);
-            return numA - numB;
-        });
-        
-        return episodes;
+        return (await getSeriesEpisodes(idFromUrl(animeUrl))).map(ep => ({
+            title: `Episódio ${ep.number} - ${ep.title}`,
+            url: `${animeUrl.split('?')[0]}/${ep.id}`
+        }));
     } catch (error) {
         console.error('Erro ao obter episódios:', error.message);
         return [];
     }
 }
 
-// Função para obter links de download de um episódio
+// Função para obter links de download (streams HLS) de um episódio
 async function getDownloadLinks(episodeUrl) {
     try {
-        console.log(`Obtendo links de download para: ${episodeUrl}`);
-        
-        const response = await axios.get(episodeUrl, {
-            headers: { 'User-Agent': USER_AGENT }
-        });
-        
-        const $ = cheerio.load(response.data);
-        const downloadLinks = [];
-        
-        // Verificar se há um botão de download na própria página do episódio
-        $('a[href*=".mp4"]').each((index, element) => {
-            const el = $(element);
-            const url = el.attr('href');
-            const text = el.text().trim();
-            
-            if (url && url.includes('.mp4')) {
-                downloadLinks.push({
-                    url,
-                    quality: text.includes('HD') ? 'HD' : 
-                             text.includes('SD') ? 'SD' : 'Desconhecida'
-                });
-            }
-        });
-        
-        // Se encontrou links diretos na página do episódio, retornar esses links
-        if (downloadLinks.length > 0) {
-            console.log(`Encontrados ${downloadLinks.length} links diretos na página do episódio.`);
-            return downloadLinks;
-        }
-        
-        // Construir URL da página de download
-        let downloadPageUrl = episodeUrl.replace('/episodio/', '/download/');
-        
-        // Se a substituição não funcionou, tenta construir manualmente
-        if (downloadPageUrl === episodeUrl) {
-            const urlParts = episodeUrl.split('/');
-            const animeSlug = urlParts[urlParts.length - 2];
-            const episodeNumber = urlParts[urlParts.length - 1];
-            downloadPageUrl = `https://animefire.plus/download/${animeSlug}/${episodeNumber}`;
-        }
-        
-        console.log(`Página de download: ${downloadPageUrl}`);
-        
-        try {
-            const downloadResponse = await axios.get(downloadPageUrl, {
-                headers: { 'User-Agent': USER_AGENT }
-            });
-            
-            const $download = cheerio.load(downloadResponse.data);
-            
-            // Procurar links de download com qualidades específicas
-            
-            // Procurar link SD
-            $download('a').each((index, element) => {
-                const el = $download(element);
-                const url = el.attr('href') || el.attr('download');
-                const text = el.text().trim();
-                
-                if (url && url.includes('.mp4') && text.includes('SD')) {
-                    downloadLinks.push({
-                        url,
-                        quality: 'SD'
-                    });
-                }
-            });
-            
-            // Procurar link HD
-            $download('a').each((index, element) => {
-                const el = $download(element);
-                const url = el.attr('href') || el.attr('download');
-                const text = el.text().trim();
-                
-                if (url && url.includes('.mp4') && text.includes('HD')) {
-                    downloadLinks.push({
-                        url,
-                        quality: 'HD'
-                    });
-                }
-            });
-            
-            // Se não encontrou links específicos, procura qualquer link mp4
-            if (downloadLinks.length === 0) {
-                $download('a').each((index, element) => {
-                    const el = $download(element);
-                    const url = el.attr('href') || el.attr('download');
-                    const text = el.text().trim();
-                    
-                    if (url && url.includes('.mp4')) {
-                        downloadLinks.push({
-                            url,
-                            quality: text || 'Desconhecida'
-                        });
-                    }
-                });
-            }
-        } catch (error) {
-            console.log(`Erro ao acessar página de download: ${error.message}. Tentando métodos alternativos.`);
-        }
-        
-        // Método alternativo: tentar extrair URL do player
-        if (downloadLinks.length === 0) {
-            console.log("Tentando extrair URL do player de vídeo...");
-            
-            // Procurar por URLs de vídeo nos scripts da página
-            const scripts = $('script').map((i, el) => $(el).html()).get();
-            for (const script of scripts) {
-                const mp4Matches = script.match(/https?:\/\/[^"'\s)]*\.mp4/g);
-                if (mp4Matches) {
-                    for (const url of mp4Matches) {
-                        if (!downloadLinks.some(link => link.url === url)) {
-                            downloadLinks.push({
-                                url,
-                                quality: url.includes('/hd/') ? 'HD' : url.includes('/sd/') ? 'SD' : 'Desconhecida'
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        
-        return downloadLinks;
+        const ep = await apiGet(`/episode/${episodeIdFromUrl(episodeUrl)}`);
+        return ep.streams
+            .filter(s => !s.is_offline)
+            .sort((a, b) => (a.audio === 'legendado' ? -1 : 0) - (b.audio === 'legendado' ? -1 : 0))
+            .map(s => ({ url: s.url, quality: `${s.audio} ${s.qualities.join('/')}` }));
     } catch (error) {
         console.error('Erro ao obter links de download:', error.message);
         return [];
     }
 }
 
-// Função para calcular relevância de resultados de busca
-function calculateRelevance(title, searchTerms) {
-    let relevance = 0;
-    
-    // Mais pontos se o título começar com algum dos termos de busca
-    for (const term of searchTerms) {
-        if (title.startsWith(term)) {
-            relevance += 10;
-        }
-        
-        // Pontos adicionais para cada ocorrência de termos de busca
-        const matches = title.split(term).length - 1;
-        relevance += matches * 2;
+// Descarrega um stream HLS (segmentos fMP4 sem cifra): junta o init + segmentos num único .mp4
+async function downloadHls(url, destination, animeName) {
+    const get = (u, type = 'text') => axios.get(u, {
+        headers: { 'User-Agent': USER_AGENT, Referer: `${SITE_URL}/` },
+        responseType: type === 'text' ? 'text' : 'arraybuffer',
+        timeout: 60000
+    }).then(r => r.data);
+    const lines = (t) => t.split('\n').map(l => l.trim()).filter(Boolean);
+
+    let playlistUrl = url;
+    let playlist = lines(await get(url));
+    if (playlist.some(l => l.startsWith('#EXT-X-STREAM-INF'))) { // lista mestre: escolher a melhor variante
+        let best = { bw: -1 };
+        playlist.forEach((l, i) => {
+            const bw = parseInt((l.match(/^#EXT-X-STREAM-INF.*?[:,]BANDWIDTH=(\d+)/) || [])[1], 10);
+            if (bw > best.bw) best = { bw, uri: playlist[i + 1] };
+        });
+        playlistUrl = new URL(best.uri, url).href;
+        playlist = lines(await get(playlistUrl));
     }
-    
-    return relevance;
+    if (playlist.some(l => l.startsWith('#EXT-X-KEY') && !l.includes('METHOD=NONE'))) {
+        throw new Error('Stream cifrado não suportado');
+    }
+
+    const map = playlist.map(l => (l.match(/^#EXT-X-MAP:.*URI="([^"]+)"/) || [])[1]).find(Boolean);
+    const parts = [map, ...playlist.filter(l => !l.startsWith('#'))].filter(Boolean)
+        .map(p => new URL(p, playlistUrl).href);
+
+    // Retomar: o .part guarda quantos segmentos (e bytes) já estão no .temp; continua a partir daí
+    const partFile = `${destination}.part`;
+    let done = 0, bytes = 0;
+    try {
+        const saved = JSON.parse(fs.readFileSync(partFile, 'utf8'));
+        if (saved.total === parts.length && fs.statSync(destination).size >= saved.bytes) ({ done, bytes } = saved);
+    } catch (e) { /* sem progresso guardado: começa do zero */ }
+    if (done) console.log(`A retomar o episódio a partir do segmento ${done + 1}/${parts.length}`);
+
+    const fd = fs.openSync(destination, done ? 'r+' : 'w');
+    try {
+        fs.ftruncateSync(fd, bytes); // descarta um segmento que tenha ficado escrito a meio
+        let lastPercent = -10;
+        for (let i = done; i < parts.length; i++) {
+            let data;
+            for (let attempt = 1; ; attempt++) {
+                try { data = await get(parts[i], 'bin'); break; }
+                catch (e) { if (attempt === 3) throw e; await new Promise(r => setTimeout(r, 1000 * attempt)); }
+            }
+            fs.writeSync(fd, data, 0, data.length, bytes);
+            bytes += data.length;
+            fs.writeFileSync(partFile, JSON.stringify({ total: parts.length, done: i + 1, bytes }));
+
+            const percent = Math.floor(((i + 1) / parts.length) * 100);
+            if (percent >= lastPercent + 10) {
+                lastPercent = percent;
+                console.log(`Progresso: ${percent}%`);
+                if (downloadStatus.current && downloadStatus.current.name === animeName &&
+                    downloadStatus.current.details && downloadStatus.current.details.currentEpisode) {
+                    downloadStatus.current.details.downloadPercent = percent;
+                    saveDownloadStatus();
+                }
+            }
+        }
+        fs.closeSync(fd);
+        fs.rmSync(partFile, { force: true });
+    } catch (err) {
+        fs.closeSync(fd); // o .temp e o .part ficam para a próxima tentativa
+        throw err;
+    }
 }
 
 // Função para extrair número do episódio
@@ -1072,122 +863,6 @@ function extractEpisodeNumber(title, url) {
     
     // Se não conseguir extrair, retorna 0 (será tratado como especial ou prólogo)
     return 0;
-}
-
-// Função para fazer download de arquivo com relatório de progresso
-function downloadFile(url, destination, animeName) {
-    return new Promise((resolve, reject) => {
-        // Verificar se a URL é válida
-        if (!url || !url.startsWith('http')) {
-            return reject(new Error('URL de download inválida'));
-        }
-        
-        // Criar fluxo de escrita para o arquivo
-        const fileStream = fs.createWriteStream(destination);
-        
-        // Para armazenar a requisição atual para poder cancelá-la se necessário
-        let currentRequest = null;
-        
-        // Função para limpar recursos e rejeitar
-        const cleanupAndReject = (error) => {
-            // Fechar o stream de arquivo
-            fileStream.close();
-            
-            // Remover arquivo incompleto
-            try {
-                if (fs.existsSync(destination)) {
-                    fs.unlinkSync(destination);
-                }
-            } catch (err) {
-                console.error(`Erro ao remover arquivo incompleto: ${err.message}`);
-            }
-            
-            // Rejeitar a promise
-            reject(error);
-        };
-        
-        // Fazer a requisição para baixar o arquivo
-        try {
-            currentRequest = https.get(url, {
-                headers: { 'User-Agent': USER_AGENT }
-            }, (response) => {
-                // Verificar se o status é de redirecionamento
-                if (response.statusCode === 301 || response.statusCode === 302) {
-                    fileStream.close();
-                    
-                    // Se for redirecionamento, tentar a nova URL
-                    console.log(`Redirecionamento para: ${response.headers.location}`);
-                    return downloadFile(response.headers.location, destination, animeName)
-                        .then(resolve)
-                        .catch(reject);
-                }
-                
-                // Verificar se o download está OK
-                if (response.statusCode !== 200) {
-                    return cleanupAndReject(new Error(`Código de status inválido: ${response.statusCode}`));
-                }
-                
-                // Mostrar progresso do download
-                const totalSize = parseInt(response.headers['content-length'], 10);
-                let downloadedSize = 0;
-                let lastLoggedPercent = 0;
-                
-                response.on('data', (chunk) => {
-                    downloadedSize += chunk.length;
-                    if (totalSize) {
-                        const percent = Math.floor((downloadedSize / totalSize) * 100);
-                        if (percent >= lastLoggedPercent + 10) {
-                            console.log(`Progresso: ${percent}%`);
-                            lastLoggedPercent = percent;
-                            
-                            // Atualizar o status de download com o progresso
-                            if (downloadStatus.current && downloadStatus.current.name === animeName) {
-                                if (downloadStatus.current.details && 
-                                    downloadStatus.current.details.currentEpisode) {
-                                    
-                                    downloadStatus.current.details.downloadPercent = percent;
-                                    saveDownloadStatus();
-                                }
-                            }
-                        }
-                    }
-                });
-                
-                // Pipe da resposta para o arquivo
-                response.pipe(fileStream);
-                
-                // Eventos de conclusão e erro
-                fileStream.on('finish', () => {
-                    fileStream.close();
-                    resolve();
-                });
-                
-                fileStream.on('error', (err) => {
-                    cleanupAndReject(err);
-                });
-                
-                // Evento para caso a conexão seja encerrada antes de terminar
-                response.on('close', () => {
-                    if (downloadedSize < totalSize) {
-                        cleanupAndReject(new Error('Conexão encerrada antes de terminar o download'));
-                    }
-                });
-            });
-            
-            // Tratar erros na requisição
-            currentRequest.on('error', (err) => {
-                cleanupAndReject(err);
-            });
-            
-            // Definir timeout
-            currentRequest.setTimeout(60000, () => {
-                currentRequest.destroy();
-                cleanupAndReject(new Error('Timeout na requisição de download'));
-            });
-        } catch (error) {
-            cleanupAndReject(error);
-        }
-    });
 }
 
 // Executar o programa

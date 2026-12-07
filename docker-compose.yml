@@ -1,0 +1,12 @@
+services:
+  animes:
+    build: .
+    container_name: animes-download
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"   # o mesmo utilizador que é dono da pasta de downloads
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+      - ${DOWNLOADS_DIR:-./downloads}:/downloads
+    mem_limit: 512m
