@@ -2,7 +2,7 @@ const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
 const sanitize = require('sanitize-filename');
-const { SITE_URL, USER_AGENT, apiGet, idFromUrl, isSeriesUrl, searchAnimes } = require('./animefire');
+const { SITE_URL, USER_AGENT, apiGet, idFromUrl, episodeIdFromUrl, isSeriesUrl, searchAnimes } = require('./animefire');
 
 // Configurações
 let DOWNLOAD_FOLDER;
@@ -725,11 +725,12 @@ async function findAnime(animeName) {
 async function getEpisodes(animeUrl) {
     try {
         const anime = await apiGet(`/anime/${idFromUrl(animeUrl)}`);
-        // shortcut: a numeração é a da temporada; em animes com várias temporadas pode repetir números.
+        // A API numera por temporada; somamos o início da temporada para ter números únicos (1..N) em toda a série.
+        const firstOf = Object.fromEntries((anime.seasons || []).map(se => [se.number, se.first_episode_number]));
         return anime.episodes
             .sort((a, b) => a.season - b.season || a.number - b.number)
-            .map(ep => ({
-                title: `Episódio ${ep.number} - ${ep.title}`,
+            .map((ep, i) => ({
+                title: `Episódio ${(firstOf[ep.season] || 1) + ep.number - 1} - ${ep.title}`,
                 url: `${animeUrl.split('?')[0]}/${ep.id}`
             }));
     } catch (error) {
@@ -741,7 +742,7 @@ async function getEpisodes(animeUrl) {
 // Função para obter links de download (streams HLS) de um episódio
 async function getDownloadLinks(episodeUrl) {
     try {
-        const ep = await apiGet(`/episode/${idFromUrl(episodeUrl)}`);
+        const ep = await apiGet(`/episode/${episodeIdFromUrl(episodeUrl)}`);
         return ep.streams
             .filter(s => !s.is_offline)
             .sort((a, b) => (a.audio === 'legendado' ? -1 : 0) - (b.audio === 'legendado' ? -1 : 0))

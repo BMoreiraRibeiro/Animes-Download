@@ -10,8 +10,9 @@ const apiGet = (p) => axios.get(`${API_URL}${p}${p.includes('?') ? '&' : '?'}v=3
     timeout: 30000
 }).then(r => r.data.data);
 
-// URL do anime -> id (11 caracteres); aceita também .../anime/<id>/<episódio>
-const idFromUrl = (u) => (String(u).match(/\/anime\/([\w-]{11})(?:[/?#]|$)/) || [])[1] || String(u).split('?')[0].split('/').filter(Boolean).pop();
+// .../anime/<id>[/<episódio>] -> id do anime; episodeIdFromUrl -> último segmento (id do episódio)
+const idFromUrl = (u) => (String(u).match(/\/anime\/([\w-]{11})(?:[/?#]|$)/) || [])[1];
+const episodeIdFromUrl = (u) => String(u).split(/[?#]/)[0].split('/').filter(Boolean).pop();
 const isSeriesUrl = (u) => /^https?:\/\/[^/]+\/anime\/[\w-]{11}\/?$/.test(String(u || ''));
 
 function calculateRelevance(title, searchTerms) {
@@ -40,4 +41,4 @@ async function searchAnimes(name) {
         .sort((a, b) => score(b) - score(a));
 }
 
-module.exports = { SITE_URL, USER_AGENT, apiGet, idFromUrl, isSeriesUrl, searchAnimes };
+module.exports = { SITE_URL, USER_AGENT, apiGet, idFromUrl, episodeIdFromUrl, isSeriesUrl, searchAnimes };
