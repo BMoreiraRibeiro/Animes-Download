@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, exec } = require('child_process');
 const bodyParser = require('body-parser');
-const { SITE_URL, apiGet, isSeriesUrl, searchAnimes } = require('./animefire');
+const { lookupAnime, SITE_URL, apiGet, isSeriesUrl, searchAnimes } = require('./animefire');
 const sanitize = require('sanitize-filename'); // Importar módulo sanitize-filename
 
 const app = express();
@@ -406,13 +406,15 @@ app.put('/api/config', (req, res) => {
 });
 
 // Add anime
-app.post('/api/animes', (req, res) => {
+app.post('/api/animes', async (req, res) => {
     try {
         const { title, displayTitle, quality = 'HD', startEpisode = 1, animeUrl = '', imageUrl = '' } = req.body;
 
         if (!title) {
             return res.status(400).json({ error: 'Anime title is required' });
         }
+        const last = await startEpisodeTooHigh(title, animeUrl, startEpisode);
+        if (last) return res.status(400).json({ message: `O último episódio existente é o ${last}`, error: 'Episódio inicial acima do último existente' });
 
         // Read existing list and assign a new numeric id
         const entries = readAnimeList();
@@ -470,7 +472,7 @@ app.post('/api/animes', (req, res) => {
 });
 
 // Update anime
-app.put('/api/animes/:id', (req, res) => {
+app.put('/api/animes/:id', async (req, res) => {
     try {
         const { title, displayTitle, quality, startEpisode, animeUrl, imageUrl } = req.body;
         const animeIdParam = req.params.id; // expected form: anime-<num>
@@ -479,6 +481,10 @@ app.put('/api/animes/:id', (req, res) => {
         const entries = readAnimeList();
         const entry = entries.find(e => e.id === idNum);
         if (!entry) return res.status(404).json({ error: 'Anime not found' });
+        if (startEpisode) {
+            const last = await startEpisodeTooHigh(title || entry.title, animeUrl !== undefined ? animeUrl : entry.animeUrl, startEpisode);
+            if (last) return res.status(400).json({ message: `O último episódio existente é o ${last}`, error: 'Episódio inicial acima do último existente' });
+        }
 
         // Update allowed fields
         if (title) entry.title = title;
@@ -1091,6 +1097,26 @@ async function checkAnimeIsLegendado(animeTitle) {
         console.error(`Error checking if anime is legendado: ${error.message}`);
         // Default to true in case of error to not block downloads
         return true;
+    }
+}
+
+// Último episódio existente de um anime (para limitar o "Episódio Inicial" na interface)
+app.get('/api/anime-info', async (req, res) => {
+    try {
+        const info = await lookupAnime(String(req.query.title || '').trim(), String(req.query.url || '').trim());
+        res.json(info || {});
+    } catch (error) {
+        res.status(502).json({ error: error.message });
+    }
+});
+
+// Rejeita um episódio inicial acima do último existente (se o site não responder, não bloqueia)
+async function startEpisodeTooHigh(title, url, startEpisode) {
+    try {
+        const info = await lookupAnime(String(title || '').replace(/-/g, ' '), url);
+        return info && startEpisode > info.lastEpisode ? info.lastEpisode : 0;
+    } catch (e) {
+        return 0;
     }
 }
 

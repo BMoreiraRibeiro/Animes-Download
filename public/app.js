@@ -1355,6 +1355,28 @@ function renderDownloadStatusInModal(status) {
     }
 }
 
+// Limita o "Episódio Inicial" ao último episódio existente (consulta o site pelo nome/URL)
+let lastEpisode = null;
+async function updateLastEpisode() {
+    const title = animeTitleInput.value.trim();
+    const hint = document.getElementById('anime-last-episode');
+    lastEpisode = null;
+    animeStartEpisodeInput.removeAttribute('max');
+    hint.textContent = '';
+    if (!title && !animeUrlInput.value.trim()) return;
+    try {
+        const params = new URLSearchParams({ title, url: animeUrlInput.value.trim() });
+        const info = await (await fetch(`${API_URL}/anime-info?${params}`)).json();
+        if (info.lastEpisode) {
+            lastEpisode = info.lastEpisode;
+            animeStartEpisodeInput.max = lastEpisode;
+            hint.textContent = `Último episódio existente: ${lastEpisode}`;
+        }
+    } catch (e) { /* sem resposta do site: não limita */ }
+}
+animeTitleInput.addEventListener('change', updateLastEpisode);
+animeUrlInput.addEventListener('change', updateLastEpisode);
+
 // Open anime modal for add/edit
 function openAnimeModal(anime = null, prefilledUrl = null, prefilledTitle = null) {
     isEditing = !!anime;
@@ -1379,6 +1401,7 @@ function openAnimeModal(anime = null, prefilledUrl = null, prefilledTitle = null
     }
     
     animeModal.show();
+    updateLastEpisode();
 }
 
 // Save anime
@@ -1397,6 +1420,11 @@ async function saveAnime() {
     
     if (!animeData.title) {
         alert('Por favor, informe o nome do anime');
+        return;
+    }
+    
+    if (lastEpisode && animeData.startEpisode > lastEpisode) {
+        showToast(`O último episódio existente é o ${lastEpisode}`, 'warning', 'Aviso');
         return;
     }
     
@@ -1822,29 +1850,16 @@ function showAlert(message, type = 'info') {
 
 // Event listeners
 document.addEventListener('DOMContentLoaded', () => {
-    // Carregar lista de destaques por padrão
+    // Carregar as 3 listas uma vez ao abrir a página (só um refresh completo as atualiza)
     loadFeatured();
+    loadTop10();
+    loadLatest();
     loadAnimes();
     loadConfig();
     applyTheme(document.documentElement.getAttribute('data-bs-theme') || 'light');
     document.getElementById('theme-toggle').addEventListener('click', () => {
         applyTheme(document.documentElement.getAttribute('data-bs-theme') === 'dark' ? 'light' : 'dark');
     });
-    
-    // Event listeners para as abas - carregar conteúdo ao clicar
-    const featuredTab = document.getElementById('featured-tab');
-    const top10Tab = document.getElementById('top10-tab');
-    const latestTab = document.getElementById('latest-tab');
-    
-    if (featuredTab) {
-        featuredTab.addEventListener('shown.bs.tab', () => loadFeatured());
-    }
-    if (top10Tab) {
-        top10Tab.addEventListener('shown.bs.tab', () => loadTop10());
-    }
-    if (latestTab) {
-        latestTab.addEventListener('shown.bs.tab', () => loadLatest());
-    }
     
     addAnimeBtn.addEventListener('click', () => openAnimeModal());
     downloadAllBtn.addEventListener('click', startDownloadAll);

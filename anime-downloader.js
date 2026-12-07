@@ -2,7 +2,7 @@ const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
 const sanitize = require('sanitize-filename');
-const { SITE_URL, USER_AGENT, apiGet, idFromUrl, episodeIdFromUrl, isSeriesUrl, searchAnimes } = require('./animefire');
+const { getSeriesEpisodes, SITE_URL, USER_AGENT, apiGet, idFromUrl, episodeIdFromUrl, isSeriesUrl, searchAnimes } = require('./animefire');
 
 // Configurações
 let DOWNLOAD_FOLDER;
@@ -724,15 +724,10 @@ async function findAnime(animeName) {
 // Função para obter os episódios do anime (ordenados; o URL termina no id do episódio)
 async function getEpisodes(animeUrl) {
     try {
-        const anime = await apiGet(`/anime/${idFromUrl(animeUrl)}`);
-        // A API numera por temporada; somamos o início da temporada para ter números únicos (1..N) em toda a série.
-        const firstOf = Object.fromEntries((anime.seasons || []).map(se => [se.number, se.first_episode_number]));
-        return anime.episodes
-            .sort((a, b) => a.season - b.season || a.number - b.number)
-            .map((ep, i) => ({
-                title: `Episódio ${(firstOf[ep.season] || 1) + ep.number - 1} - ${ep.title}`,
-                url: `${animeUrl.split('?')[0]}/${ep.id}`
-            }));
+        return (await getSeriesEpisodes(idFromUrl(animeUrl))).map(ep => ({
+            title: `Episódio ${ep.number} - ${ep.title}`,
+            url: `${animeUrl.split('?')[0]}/${ep.id}`
+        }));
     } catch (error) {
         console.error('Erro ao obter episódios:', error.message);
         return [];

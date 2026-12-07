@@ -41,4 +41,21 @@ async function searchAnimes(name) {
         .sort((a, b) => score(b) - score(a));
 }
 
-module.exports = { SITE_URL, USER_AGENT, apiGet, idFromUrl, episodeIdFromUrl, isSeriesUrl, searchAnimes };
+// Episódios da série com número único (1..N): a API numera por temporada, por isso somamos o início da temporada
+async function getSeriesEpisodes(animeId) {
+    const anime = await apiGet(`/anime/${animeId}`);
+    const firstOf = Object.fromEntries((anime.seasons || []).map(se => [se.number, se.first_episode_number]));
+    return anime.episodes
+        .sort((a, b) => a.season - b.season || a.number - b.number)
+        .map(ep => ({ id: ep.id, number: (firstOf[ep.season] || 1) + ep.number - 1, title: ep.title }));
+}
+
+// Anime a que o nome/URL se refere + último episódio existente (null se não encontrado)
+async function lookupAnime(title, url) {
+    const found = isSeriesUrl(url) ? { id: idFromUrl(url), title } : (await searchAnimes(title))[0];
+    if (!found) return null;
+    const episodes = await getSeriesEpisodes(found.id);
+    return { id: found.id, title: found.title, lastEpisode: Math.max(0, ...episodes.map(e => e.number)) };
+}
+
+module.exports = { getSeriesEpisodes, lookupAnime, SITE_URL, USER_AGENT, apiGet, idFromUrl, episodeIdFromUrl, isSeriesUrl, searchAnimes };
