@@ -414,6 +414,14 @@ app.put('/api/config', (req, res) => {
     }
 });
 
+// Duplicados: mesmo nome (ignorando maiúsculas, acentos, espaços e hífens) ou mesmo URL /anime/<id>
+const normName = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+function findDuplicate(entries, title, animeUrl, ignoreId) {
+    const url = normalizeToSeriesUrl(animeUrl);
+    return entries.find(e => e.id !== ignoreId &&
+        (normName(e.title) === normName(title) || (url && e.animeUrl === url)));
+}
+
 // Add anime
 app.post('/api/animes', async (req, res) => {
     try {
@@ -422,6 +430,8 @@ app.post('/api/animes', async (req, res) => {
         if (!title) {
             return res.status(400).json({ error: 'Anime title is required' });
         }
+        const dup = findDuplicate(readAnimeList(), title, animeUrl);
+        if (dup) return res.status(409).json({ message: `"${dup.title.replace(/-/g, ' ')}" já está na lista`, error: 'Anime duplicado' });
         const last = await startEpisodeTooHigh(title, animeUrl, startEpisode);
         if (last) return res.status(400).json({ message: `O último episódio existente é o ${last}`, error: 'Episódio inicial acima do último existente' });
 
@@ -490,6 +500,8 @@ app.put('/api/animes/:id', async (req, res) => {
         const entries = readAnimeList();
         const entry = entries.find(e => e.id === idNum);
         if (!entry) return res.status(404).json({ error: 'Anime not found' });
+        const dup = (title || animeUrl) && findDuplicate(entries, title || entry.title, animeUrl !== undefined ? animeUrl : entry.animeUrl, entry.id);
+        if (dup) return res.status(409).json({ message: `"${dup.title.replace(/-/g, ' ')}" já está na lista`, error: 'Anime duplicado' });
         if (startEpisode) {
             const last = await startEpisodeTooHigh(title || entry.title, animeUrl !== undefined ? animeUrl : entry.animeUrl, startEpisode);
             if (last) return res.status(400).json({ message: `O último episódio existente é o ${last}`, error: 'Episódio inicial acima do último existente' });

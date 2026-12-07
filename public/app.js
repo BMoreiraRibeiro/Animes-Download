@@ -316,6 +316,7 @@ async function loadAnimes() {
             cache: 'no-store'
         });
         animes = await response.json();
+        markAddedCards();
         
         // Carregar imagens para cada anime
         for (const anime of animes) {
@@ -381,6 +382,7 @@ async function loadAnimeList(endpoint, listElementId, limit = 12) {
             `;
         }).join('');
 
+        markAddedCards();
         // Hook add buttons
         listElement.querySelectorAll('[data-action="add-featured"]').forEach(btn => {
             btn.addEventListener('click', async (e) => {
@@ -463,6 +465,19 @@ async function loadMine() {
 
 async function loadLatest() {
     await loadAnimeList('latest', 'latest-list', 12);
+}
+
+// Cards da home: "Adicionar" fica indisponível se o anime já está na lista (mesmo nome ou mesmo URL)
+const normName = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+const seriesId = (u) => (String(u || '').match(/\/anime\/([\w-]{11})/) || [])[1];
+function markAddedCards() {
+    const names = new Set(animes.map(a => normName(a.title)));
+    const ids = new Set(animes.map(a => seriesId(a.animeUrl)).filter(Boolean));
+    document.querySelectorAll('[data-action="add-featured"]').forEach(btn => {
+        const added = names.has(normName(btn.dataset.title)) || ids.has(seriesId(btn.dataset.url));
+        btn.disabled = added;
+        btn.textContent = added ? 'Na lista' : 'Adicionar';
+    });
 }
 
 // Select all toggle
