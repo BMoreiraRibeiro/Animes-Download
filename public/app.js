@@ -774,12 +774,6 @@ async function loadArchived() {
 // Buscar imagem para um anime
 async function searchAnimeImage(animeTitle) {
     try {
-        // Caso especial para Re:Zero
-        if (animeTitle.toLowerCase().includes('re:zero') || 
-            animeTitle.toLowerCase().includes('re-zero')) {
-            return 'https://animefire.plus/img/animes/re-zero-kara-hajimeru-isekai-seikatsu-3rd-season-large.webp';
-        }
-        
         // Tentar obter uma imagem através da API
         const response = await fetch(`${API_URL}/search-image?title=${encodeURIComponent(animeTitle)}`);
         
@@ -1006,14 +1000,6 @@ function renderAnimes() {
         const cardsHtml = animesInGroup.map(anime => {
         // Usar displayTitle (sem hífens) para exibição
         const animeTitle = anime.displayTitle || anime.title.replace(/-/g, ' ');
-        
-        // Caso especial para Re:Zero
-        if ((anime.title.toLowerCase().includes('re:zero') || 
-             anime.title.toLowerCase().includes('re-zero')) && 
-            !anime.imageUrl) {
-            // Imagem hardcoded para Re:Zero
-            anime.imageUrl = 'https://animefire.plus/img/animes/re-zero-kara-hajimeru-isekai-seikatsu-3rd-season-large.webp';
-        }
         
         // Determinar como exibir o anime (com imagem ou placeholder)
         const imageSection = anime.imageUrl ? 

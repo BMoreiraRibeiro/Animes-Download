@@ -4,8 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, exec } = require('child_process');
 const bodyParser = require('body-parser');
-const axios = require('axios');
-const cheerio = require('cheerio');
+const { SITE_URL, apiGet, isSeriesUrl, searchAnimes } = require('./animefire');
 const sanitize = require('sanitize-filename'); // Importar módulo sanitize-filename
 
 const app = express();
@@ -22,7 +21,6 @@ const CONFIG_FILE = path.join(__dirname, 'config.json');
 const STATUS_FILE = path.join(__dirname, 'download-status.json');
 const QUEUE_FILE = path.join(__dirname, 'download-queue.json');
 const IMAGES_CACHE_FILE = path.join(__dirname, 'anime-images-cache.json');
-const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36';
 
 // Adicione esta constante no início do arquivo com outros mapeamentos de constantes
 const ANIME_ALIASES = {
@@ -192,56 +190,9 @@ function readAnimeList() {
 
 // Normalize an anime link to the series "-todos-os-episodios" page
 function normalizeToSeriesUrl(rawUrl) {
-    if (!rawUrl) return '';
-    try {
-        let u = String(rawUrl).trim();
-        if (!u) return '';
-        // remove query and fragment
-        u = u.split('#')[0].split('?')[0];
-        // remove trailing slashes
-        u = u.replace(/\/+$/, '');
-
-        // Try to capture the base up to the slug after /animes/
-        const m = u.match(/(https?:\/\/[^\/]+\/animes\/)([^\/\?#]+)/i);
-        if (m) {
-            const base = m[1];
-            let slug = m[2];
-            
-            // Se já tem "-todos-os-episodios", retorna apenas limpando duplicações
-            if (slug.includes('-todos-os-episodios')) {
-                // Remove duplicações como "-todos-os-todos-os-episodios"
-                slug = slug.replace(/(-todos-os-episodios)+/g, '-todos-os-episodios');
-                // Limpa hífens duplicados
-                slug = slug.replace(/--+/g, '-');
-                return `${base}${slug}`;
-            }
-            
-            // Remove episode markers like '-episodio', '-episodios' and anything after
-            slug = slug.split(/-?episod/i)[0];
-            // Trim trailing hyphens
-            slug = slug.replace(/-+$/, '');
-            if (!slug) return `${base}todos-os-episodios`;
-            let series = `${base}${slug}-todos-os-episodios`;
-            // Avoid duplicated hyphens
-            series = series.replace(/--+/g, '-');
-            return series;
-        }
-
-        // Fallback: if URL contains '/episodio' take part before it and append
-        const idx = u.toLowerCase().indexOf('/episodio');
-        if (idx !== -1) {
-            const prefix = u.substring(0, idx);
-            let series = `${prefix}-todos-os-episodios`;
-            series = series.replace(/--+/g, '-');
-            return series;
-        }
-
-        // If none of the patterns match, return original cleaned URL
-        return u;
-    } catch (err) {
-        console.error('Error normalizing URL:', err);
-        return rawUrl;
-    }
+    // Só URLs do site atual (/anime/<id>) servem; as antigas (/animes/<slug>-todos-os-episodios) são descartadas
+    const m = String(rawUrl || '').match(/^https?:\/\/[^/]+\/anime\/[\w-]{11}(?=[/?#]|$)/);
+    return m ? m[0] : '';
 }
 
 function writeAnimeList(entries) {
@@ -1131,42 +1082,9 @@ app.post('/api/animes/unarchive', (req, res) => {
 // Helper function to check if an anime is legendado (subtitled)
 async function checkAnimeIsLegendado(animeTitle) {
     try {
-        // Format the name for URL
-        const searchTerm = animeTitle.trim()
-            .toLowerCase()
-            .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-            .replace(/[^\w\s-]/g, '')
-            .replace(/\s+/g, '-');
-        
-    // Direct URL to anime page (remove trailing hyphens to avoid double '--')
-    const cleanSearchTerm = searchTerm.replace(/-+$/g, '');
-    const animeUrl = `https://animefire.plus/animes/${cleanSearchTerm}-todos-os-episodios`;
-        console.log(`Checking audio type for anime: ${animeUrl}`);
-        
-        // Fetch the anime page
-        const response = await axios.get(animeUrl, {
-            headers: { 'User-Agent': USER_AGENT }
-        });
-        
-        const $ = cheerio.load(response.data);
-        
-        // Check if title contains "Dublado" - if so, reject immediately
-        const pageTitle = $('h1.anime-title, h2.anime-title, .anime-title').text().trim();
-        if (pageTitle.includes('(Dublado)')) {
-            console.log(`Rejecting anime "${animeTitle}" - title contains "Dublado" tag`);
-            return false;
-        }
-        
-        // Look for the audio info element
-        let isLegendado = false;
-        $('.animeInfo').each((index, element) => {
-            const text = $(element).text().trim();
-            if (text.includes('Áudio:') && text.includes('Legendado')) {
-                isLegendado = true;
-                return false; // break the loop
-            }
-        });
-        
+        const best = (await searchAnimes(animeTitle))[0];
+        if (!best) return true; // não encontrado: deixar o downloader decidir
+        const isLegendado = /legendado/i.test(best.audio || '');
         console.log(`Anime "${animeTitle}" is ${isLegendado ? 'Legendado' : 'NOT Legendado'}`);
         return isLegendado;
     } catch (error) {
@@ -1485,15 +1403,6 @@ app.get('/api/search-image', async (req, res) => {
             return res.json({ imageUrl: animeImagesCache[title] });
         }
         
-        // Caso especial para Re:Zero
-        if (title.toLowerCase().includes('re:zero') || 
-            title.toLowerCase().includes('re-zero')) {
-            const imageUrl = 'https://animefire.plus/img/animes/re-zero-kara-hajimeru-isekai-seikatsu-3rd-season-large.webp';
-            animeImagesCache[title] = imageUrl;
-            saveImageCache();
-            return res.json({ imageUrl });
-        }
-        
         // Verificar se existe um alias para este anime
         if (ANIME_ALIASES[title]) {
             // Verificar no cache o alias
@@ -1519,322 +1428,42 @@ app.get('/api/search-image', async (req, res) => {
     }
 });
 
-// Top10 / Destaques endpoint (scrapes animefire.plus homepage)
-app.get('/api/top10', async (req, res) => {
+// Listas da página inicial (vêm de /home da API; cada uma é um carrossel)
+async function homeItems(key, limit, extra = () => ({})) {
+    const home = await apiGet('/home');
+    const carousel = home.carousels.find(c => c.key === key);
+    const seen = new Set();
+    return (carousel ? carousel.items : [])
+        .filter(a => !seen.has(a.id) && seen.add(a.id))
+        .slice(0, limit)
+        .map((a, i) => ({
+            title: Object.values(a.titles)[0],
+            imageUrl: a.poster_src,
+            url: `${SITE_URL}/anime/${a.id}`,
+            rating: a.audio || 'N/A',
+            ...extra(a, i)
+        }));
+}
+
+const homeRoute = (key, limit, extra) => async (req, res) => {
     try {
-        const response = await axios.get('https://animefire.plus', {
-            headers: { 'User-Agent': USER_AGENT }
-        });
-
-        const $ = cheerio.load(response.data);
-        const items = [];
-        const seen = new Set();
-
-        // Buscar elementos com text-blockTopTen (Top 10 ranking)
-        $('.text-blockTopTen').each((i, el) => {
-            if (items.length >= 10) return;
-            
-            const element = $(el);
-            const rank = element.find('.numbTopTen').text().trim();
-            
-            // Subir até o article ou containerAnimes
-            const container = element.closest('.containerAnimes, article, .divArticleLancamentos');
-            
-            const title = container.find('.animeTitle').text().trim() || 
-                         container.attr('title')?.replace(' - Todos os Episódios', '').trim() || '';
-            
-            const img = container.find('img').attr('src') || 
-                       container.find('img').attr('data-src') || '';
-            
-            const link = container.find('a').first().attr('href') || '';
-            const fullLink = link.startsWith('http') ? link : (link ? `https://animefire.plus${link}` : '');
-            
-            const rating = container.find('.horaUltimosEps').text().trim() || 'N/A';
-            
-            if (title && !seen.has(title)) {
-                seen.add(title);
-                items.push({ 
-                    title, 
-                    imageUrl: img, 
-                    url: fullLink,
-                    rank: parseInt(rank) || i + 1,
-                    rating
-                });
-            }
-        });
-
-        res.json(items.slice(0, 10));
+        res.json(await homeItems(key, limit, extra));
     } catch (error) {
-        console.error('Error fetching top10:', error.message || error);
+        console.error(`Error fetching ${key}:`, error.message || error);
         res.status(500).json({ error: error.message });
     }
-});
+};
 
-// API para buscar últimos animes adicionados (12 itens)
-app.get('/api/latest', async (req, res) => {
-    try {
-        const response = await axios.get('https://animefire.plus', {
-            headers: { 'User-Agent': USER_AGENT }
-        });
+app.get('/api/top10', homeRoute('top-10', 10, (a, i) => ({ rank: i + 1 })));
+app.get('/api/latest', homeRoute('new-episodes', 12, (a) => ({ rating: `EP ${a.number}` })));
+app.get('/api/featured', homeRoute('top-airing', 12));
 
-        const $ = cheerio.load(response.data);
-        const items = [];
-        const seen = new Set();
-
-        // Buscar especificamente do carousel de últimos adicionados
-        $('.owl-carousel-l_dia .divArticleLancamentos').each((i, el) => {
-            if (items.length >= 12) return;
-            
-            const element = $(el);
-            
-            // Ignorar clones do owl carousel
-            const parent = element.closest('.owl-item');
-            if (parent.hasClass('cloned')) return;
-            
-            const title = element.find('.animeTitle').text().trim() || 
-                         element.attr('title')?.replace(' - Todos os Episódios', '').trim() || '';
-            
-            if (!title || seen.has(title)) return;
-            
-            const img = element.find('img').attr('src') || 
-                       element.find('img').attr('data-src') || '';
-            
-            const link = element.find('a').first().attr('href') || '';
-            const fullLink = link.startsWith('http') ? link : (link ? `https://animefire.plus${link}` : '');
-            
-            const rating = element.find('.horaUltimosEps').text().trim() || 'N/A';
-            
-            seen.add(title);
-            items.push({ 
-                title, 
-                imageUrl: img, 
-                url: fullLink,
-                rating
-            });
-        });
-
-        res.json(items.slice(0, 12));
-    } catch (error) {
-        console.error('Error fetching latest:', error.message || error);
-        res.status(500).json({ error: error.message });
-    }
-});
-
-// API para buscar animes em lançamento (legendados - 12 itens)
-app.get('/api/featured', async (req, res) => {
-    try {
-        const response = await axios.get('https://animefire.plus', {
-            headers: { 'User-Agent': USER_AGENT }
-        });
-
-        const $ = cheerio.load(response.data);
-        const items = [];
-        const seen = new Set();
-
-        // Buscar animes do carrossel (mesmo método que funciona no top10)
-        $('.divArticleLancamentos').each((i, el) => {
-            if (items.length >= 12) return;
-            
-            const element = $(el);
-            
-            const title = element.find('.animeTitle').text().trim() || 
-                         element.attr('title')?.replace(' - Todos os Episódios', '').trim() || '';
-            
-            if (!title || seen.has(title)) return;
-            
-            const img = element.find('img').attr('src') || 
-                       element.find('img').attr('data-src') || '';
-            
-            const link = element.find('a').first().attr('href') || '';
-            const fullLink = link.startsWith('http') ? link : (link ? `https://animefire.plus${link}` : '');
-            
-            const rating = element.find('.horaUltimosEps').text().trim() || 'N/A';
-            const ageRating = element.find('.text-blockCapaAnimeTagsDL span').text().trim() || '';
-            
-            seen.add(title);
-            items.push({ 
-                title, 
-                imageUrl: img, 
-                url: fullLink,
-                rating,
-                ageRating
-            });
-        });
-
-        res.json(items.slice(0, 12));
-    } catch (error) {
-        console.error('Error fetching featured:', error.message || error);
-        res.status(500).json({ error: error.message });
-    }
-});
-
-// Helper function to search for anime image
+// Helper function to search for anime image (poster do melhor resultado da pesquisa)
 async function searchAnimeImage(animeTitle) {
     try {
-        // Check cache first
-        if (animeImagesCache[animeTitle]) {
-            return animeImagesCache[animeTitle];
-        }
-        
-        // Função auxiliar para gerar variações de URL
-        function generateUrlVariations(title) {
-            const variations = [];
-            
-            // Variação 1: Manter apóstrofos e hifens (let-s em vez de lets)
-            const withApostrophe = title.trim()
-                .toLowerCase()
-                .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-                .replace(/'/g, '-')  // apóstrofo vira hífen
-                .replace(/:/g, '')   // remover dois pontos
-                .replace(/[^\w\s-]/g, '')
-                .replace(/\s+/g, '-')
-                .replace(/-+/g, '-')  // múltiplos hífens viram um só
-                .replace(/-+$/g, ''); // remover hífens finais
-            variations.push(withApostrophe);
-            
-            // Variação 2: Remover apóstrofos completamente (lets em vez de let-s)
-            const withoutApostrophe = title.trim()
-                .toLowerCase()
-                .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-                .replace(/'/g, '')   // remover apóstrofo
-                .replace(/:/g, '')   // remover dois pontos
-                .replace(/[^\w\s-]/g, '')
-                .replace(/\s+/g, '-')
-                .replace(/-+/g, '-')
-                .replace(/-+$/g, '');
-            if (!variations.includes(withoutApostrophe)) {
-                variations.push(withoutApostrophe);
-            }
-            
-            // Variação 3: Manter dois pontos como hífen
-            const withColon = title.trim()
-                .toLowerCase()
-                .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-                .replace(/'/g, '-')
-                .replace(/:/g, '-')  // dois pontos vira hífen
-                .replace(/[^\w\s-]/g, '')
-                .replace(/\s+/g, '-')
-                .replace(/-+/g, '-')
-                .replace(/-+$/g, '');
-            if (!variations.includes(withColon)) {
-                variations.push(withColon);
-            }
-            
-            return variations;
-        }
-        
-        const urlVariations = generateUrlVariations(animeTitle);
-        console.log(`[IMAGE SEARCH] Variações de URL para "${animeTitle}":`, urlVariations);
-        
-        // Tentar cada variação até encontrar uma que funcione
-        for (const searchTerm of urlVariations) {
-            const directUrl = `https://animefire.plus/animes/${searchTerm}-todos-os-episodios`;
-            
-            try {
-                console.log(`[IMAGE SEARCH] Tentando: ${directUrl}`);
-                const response = await axios.get(directUrl, {
-                    headers: { 'User-Agent': USER_AGENT },
-                    timeout: 5000
-                });
-                
-                const $ = cheerio.load(response.data);
-                
-                // Check if this is a dubbed anime page - if so, skip it
-                const pageTitle = $('h1.anime-title, h2.anime-title, .anime-title').text().trim();
-                if (pageTitle.includes('(Dublado)')) {
-                    console.log(`[IMAGE SEARCH] Página dublada, pulando...`);
-                    continue; // try next variation
-                }
-                
-                // Buscar imagem na página do anime
-                let imageUrl = '';
-                
-                // Procurar por imagem com classe transitioning_src
-                $('img.transitioning_src').each((index, element) => {
-                    const src = $(element).attr('src') || $(element).attr('data-src');
-                    const alt = $(element).attr('alt') || '';
-                    
-                    // Skip if alt text contains "Dublado"
-                    if (alt.includes('(Dublado)')) {
-                        return true; // continue to next item
-                    }
-                    
-                    if (src && (src.includes('.webp') || src.includes('.jpg') || src.includes('.png'))) {
-                        imageUrl = src;
-                        return false; // break the each loop
-                    }
-                });
-                
-                // Se encontrou imagem, retornar
-                if (imageUrl) {
-                    console.log(`[IMAGE SEARCH] ✓ Imagem encontrada: ${imageUrl}`);
-                    return imageUrl;
-                }
-                
-            } catch (error) {
-                if (error.response && error.response.status === 404) {
-                    console.log(`[IMAGE SEARCH] ✗ 404 - tentando próxima variação...`);
-                    continue; // try next variation
-                }
-                console.log(`[IMAGE SEARCH] Erro ao acessar ${directUrl}: ${error.message}`);
-            }
-        }
-        
-        console.log(`[IMAGE SEARCH] ✗ Nenhuma variação funcionou para "${animeTitle}"`);
-        
-        // Se nenhuma variação funcionou, tentar busca
-        const searchTerm = urlVariations[0]; // usar primeira variação para busca
-        const searchUrl = `https://animefire.plus/pesquisar/${encodeURIComponent(searchTerm)}`;
-        
-        console.log(`[IMAGE SEARCH] Buscando via pesquisa: ${searchUrl}`);
-        const response = await axios.get(searchUrl, {
-            headers: { 'User-Agent': USER_AGENT }
-        });
-        
-        const $ = cheerio.load(response.data);
-        
-        // Try to find image in search results
-        let imageUrl = '';
-        
-        // Procurar na estrutura de cards, mas pular os que têm "Dublado"
-        $('.minWDanime').each((index, element) => {
-            const title = $(element).find('.text-block h3.animeTitle').text().trim();
-            const img = $(element).find('img');
-            const imgSrc = img.attr('src') || img.attr('data-src');
-            const imgAlt = img.attr('alt') || '';
-            
-            if (title.includes('(Dublado)') || imgAlt.includes('(Dublado)')) {
-                return true;
-            }
-            
-            if (title && imgSrc && title.toLowerCase().includes(animeTitle.toLowerCase())) {
-                imageUrl = imgSrc;
-                return false;
-            }
-        });
-        
-        // Try alternative selectors if not found
-        if (!imageUrl) {
-            $('.card, .card-anime').each((index, element) => {
-                const title = $(element).find('h3, .animeTitle, .title').text().trim();
-                const img = $(element).find('img');
-                const imgSrc = img.attr('src') || img.attr('data-src');
-                const imgAlt = img.attr('alt') || '';
-                
-                if (title.includes('(Dublado)') || imgAlt.includes('(Dublado)')) {
-                    return true;
-                }
-                
-                if (title && imgSrc && title.toLowerCase().includes(animeTitle.toLowerCase())) {
-                    imageUrl = imgSrc;
-                    return false;
-                }
-            });
-        }
-        
-        console.log(imageUrl ? `[IMAGE SEARCH] ✓ Imagem encontrada via busca: ${imageUrl}` : '[IMAGE SEARCH] ✗ Nenhuma imagem encontrada');
-        
-        return imageUrl || '';
+        if (animeImagesCache[animeTitle]) return animeImagesCache[animeTitle];
+        const best = (await searchAnimes(animeTitle))[0];
+        return (best && best.poster) || '';
     } catch (error) {
         console.error(`Error finding image for ${animeTitle}:`, error.message);
         return '';

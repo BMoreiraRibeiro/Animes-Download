@@ -1,14 +1,13 @@
 const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
-const https = require('https');
 const sanitize = require('sanitize-filename');
+const { SITE_URL, USER_AGENT, apiGet, idFromUrl, isSeriesUrl, searchAnimes } = require('./animefire');
 
 // Configurações
 let DOWNLOAD_FOLDER;
 const ANIME_LIST_FILE = process.env.ANIME_LIST_FILE || path.join(__dirname, 'anime-list.txt');
 const CONFIG_FILE = path.join(__dirname, 'config.json');
-const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36';
 const STATUS_FILE = path.join(__dirname, 'download-status.json');
 const QUEUE_FILE = path.join(__dirname, 'download-queue.json');
 
@@ -349,22 +348,9 @@ async function main() {
     }
 }
 
-// Função para normalizar nomes de animes para pesquisa (mesma do server.js)
-function normalizeAnimeNameForSearch(name) {
-    return name
-        .trim()
-        .toLowerCase()
-        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^\w\s-]/g, '') 
-        .replace(/\s+/g, '-')     
-        .replace(/-+$/, '');      
-}
-
 // Função para processar cada anime
 async function processAnime(animeEntry) {
     try {
-        // Nome normalizado para busca (já deve estar normalizado no arquivo, mas para garantir...)
-        const searchName = normalizeAnimeNameForSearch(animeEntry.name);
         // Nome para exibição (com espaços em vez de hífens)
         const displayName = animeEntry.name.replace(/-/g, ' ');
         
@@ -375,41 +361,12 @@ async function processAnime(animeEntry) {
         
         let animeInfo;
         
-        // Se temos uma URL direta, usá-la em vez de buscar
-        if (animeEntry.animeUrl) {
+        // URL antiga (animefire.plus) já não existe: só usamos URLs /anime/<id>, senão pesquisamos pelo nome
+        if (isSeriesUrl(animeEntry.animeUrl)) {
             console.log(`Usando URL fornecida: ${animeEntry.animeUrl}`);
-            // Normalizar URLs que apontam para um episódio único -> tentar converter para a página da série
-            try {
-                const providedUrl = animeEntry.animeUrl;
-                let normalizedUrl = providedUrl;
-
-                // Se a URL JÁ termina em "-todos-os-episodios", não normalizar novamente
-                if (providedUrl.toLowerCase().includes('-todos-os-episodios')) {
-                    console.log(`URL já aponta para página de séries, usando diretamente.`);
-                    normalizedUrl = providedUrl;
-                } else {
-                    // Se é uma URL do tipo /animes/<slug>/<num> ou termina com /<num>, converter para /animes/<slug>-todos-os-episodios
-                    const m = providedUrl.match(/^(https?:\/\/[^\/]+\/animes\/)([^\/]+)(?:\/(?:episodio\/)?(\d+))?\/?$/i);
-                    if (m) {
-                        const base = m[1];
-                        const slug = m[2];
-                        // Construir a URL da página de todos os episódios
-                        normalizedUrl = `${base}${slug}-todos-os-episodios`;
-                        console.log(`Normalizando URL de episódio -> página da série: ${normalizedUrl}`);
-                    }
-                }
-
-                animeInfo = {
-                    title: displayName,
-                    url: normalizedUrl
-                };
-            } catch (err) {
-                console.log(`Erro ao normalizar URL fornecida: ${err.message}. Usando a URL original.`);
-                animeInfo = { title: displayName, url: animeEntry.animeUrl };
-            }
+            animeInfo = { title: displayName, url: animeEntry.animeUrl };
         } else {
-            // Buscar informações do anime usando o nome normalizado
-            animeInfo = await findAnime(searchName);
+            animeInfo = await findAnime(displayName);
         }
         
         if (!animeInfo) {
@@ -617,7 +574,7 @@ IconIndex=0
         // Baixar o arquivo
         try {
             // Baixar para arquivo temporário
-            await (selectedLink.hls ? downloadHls : downloadFile)(selectedLink.url, tempFilePath, animeEntry.name);
+            await downloadHls(selectedLink.url, tempFilePath, animeEntry.name);
             
             // Verificar se o arquivo temporário foi baixado corretamente
             const fileStats = fs.statSync(tempFilePath);
@@ -752,31 +709,12 @@ function updateProgress(animeName, status, percent, error = null, details = {}) 
     }
 }
 
-// O site passou a ser uma SPA (Angular) com API JSON; já não há HTML para raspar.
-const SITE_URL = 'https://animefire.one';
-const API_URL = 'https://api.animefire.one';
-const apiGet = (p) => axios.get(`${API_URL}${p}${p.includes('?') ? '&' : '?'}v=3`, {
-    headers: { 'User-Agent': USER_AGENT, Referer: `${SITE_URL}/` },
-    timeout: 30000
-}).then(r => r.data.data);
-const idFromUrl = (u) => u.split('?')[0].split('/').filter(Boolean).pop();
-
 // Função para buscar o anime pelo nome
 async function findAnime(animeName) {
     try {
         console.log(`Pesquisando "${animeName}" na API do site`);
-        const results = (await apiGet(`/animes/pesquisar?q=${encodeURIComponent(animeName.trim())}`))
-            .map(a => ({
-                title: Object.values(a.titles)[0],
-                url: `${SITE_URL}/anime/${a.id}`
-            }));
-        if (results.length === 0) return null;
-
-        const searchTerms = animeName.toLowerCase().split(/\s+/);
-        const score = (r) => (r.title.toLowerCase() === animeName.trim().toLowerCase() ? 1000 : 0) -
-                             r.title.length + calculateRelevance(r.title.toLowerCase(), searchTerms);
-        results.sort((a, b) => score(b) - score(a));
-        return { title: results[0].title, url: results[0].url };
+        const best = (await searchAnimes(animeName))[0];
+        return best ? { title: best.title, url: best.url } : null;
     } catch (error) {
         console.error('Erro ao buscar anime:', error.message);
         return null;
@@ -807,7 +745,7 @@ async function getDownloadLinks(episodeUrl) {
         return ep.streams
             .filter(s => !s.is_offline)
             .sort((a, b) => (a.audio === 'legendado' ? -1 : 0) - (b.audio === 'legendado' ? -1 : 0))
-            .map(s => ({ url: s.url, quality: `${s.audio} ${s.qualities.join('/')}`, hls: true }));
+            .map(s => ({ url: s.url, quality: `${s.audio} ${s.qualities.join('/')}` }));
     } catch (error) {
         console.error('Erro ao obter links de download:', error.message);
         return [];
@@ -872,24 +810,6 @@ async function downloadHls(url, destination, animeName) {
     }
 }
 
-// Função para calcular relevância de resultados de busca
-function calculateRelevance(title, searchTerms) {
-    let relevance = 0;
-    
-    // Mais pontos se o título começar com algum dos termos de busca
-    for (const term of searchTerms) {
-        if (title.startsWith(term)) {
-            relevance += 10;
-        }
-        
-        // Pontos adicionais para cada ocorrência de termos de busca
-        const matches = title.split(term).length - 1;
-        relevance += matches * 2;
-    }
-    
-    return relevance;
-}
-
 // Função para extrair número do episódio
 function extractEpisodeNumber(title, url) {
     // Tentar extrair da URL primeiro (geralmente mais confiável)
@@ -912,122 +832,6 @@ function extractEpisodeNumber(title, url) {
     
     // Se não conseguir extrair, retorna 0 (será tratado como especial ou prólogo)
     return 0;
-}
-
-// Função para fazer download de arquivo com relatório de progresso
-function downloadFile(url, destination, animeName) {
-    return new Promise((resolve, reject) => {
-        // Verificar se a URL é válida
-        if (!url || !url.startsWith('http')) {
-            return reject(new Error('URL de download inválida'));
-        }
-        
-        // Criar fluxo de escrita para o arquivo
-        const fileStream = fs.createWriteStream(destination);
-        
-        // Para armazenar a requisição atual para poder cancelá-la se necessário
-        let currentRequest = null;
-        
-        // Função para limpar recursos e rejeitar
-        const cleanupAndReject = (error) => {
-            // Fechar o stream de arquivo
-            fileStream.close();
-            
-            // Remover arquivo incompleto
-            try {
-                if (fs.existsSync(destination)) {
-                    fs.unlinkSync(destination);
-                }
-            } catch (err) {
-                console.error(`Erro ao remover arquivo incompleto: ${err.message}`);
-            }
-            
-            // Rejeitar a promise
-            reject(error);
-        };
-        
-        // Fazer a requisição para baixar o arquivo
-        try {
-            currentRequest = https.get(url, {
-                headers: { 'User-Agent': USER_AGENT }
-            }, (response) => {
-                // Verificar se o status é de redirecionamento
-                if (response.statusCode === 301 || response.statusCode === 302) {
-                    fileStream.close();
-                    
-                    // Se for redirecionamento, tentar a nova URL
-                    console.log(`Redirecionamento para: ${response.headers.location}`);
-                    return downloadFile(response.headers.location, destination, animeName)
-                        .then(resolve)
-                        .catch(reject);
-                }
-                
-                // Verificar se o download está OK
-                if (response.statusCode !== 200) {
-                    return cleanupAndReject(new Error(`Código de status inválido: ${response.statusCode}`));
-                }
-                
-                // Mostrar progresso do download
-                const totalSize = parseInt(response.headers['content-length'], 10);
-                let downloadedSize = 0;
-                let lastLoggedPercent = 0;
-                
-                response.on('data', (chunk) => {
-                    downloadedSize += chunk.length;
-                    if (totalSize) {
-                        const percent = Math.floor((downloadedSize / totalSize) * 100);
-                        if (percent >= lastLoggedPercent + 10) {
-                            console.log(`Progresso: ${percent}%`);
-                            lastLoggedPercent = percent;
-                            
-                            // Atualizar o status de download com o progresso
-                            if (downloadStatus.current && downloadStatus.current.name === animeName) {
-                                if (downloadStatus.current.details && 
-                                    downloadStatus.current.details.currentEpisode) {
-                                    
-                                    downloadStatus.current.details.downloadPercent = percent;
-                                    saveDownloadStatus();
-                                }
-                            }
-                        }
-                    }
-                });
-                
-                // Pipe da resposta para o arquivo
-                response.pipe(fileStream);
-                
-                // Eventos de conclusão e erro
-                fileStream.on('finish', () => {
-                    fileStream.close();
-                    resolve();
-                });
-                
-                fileStream.on('error', (err) => {
-                    cleanupAndReject(err);
-                });
-                
-                // Evento para caso a conexão seja encerrada antes de terminar
-                response.on('close', () => {
-                    if (downloadedSize < totalSize) {
-                        cleanupAndReject(new Error('Conexão encerrada antes de terminar o download'));
-                    }
-                });
-            });
-            
-            // Tratar erros na requisição
-            currentRequest.on('error', (err) => {
-                cleanupAndReject(err);
-            });
-            
-            // Definir timeout
-            currentRequest.setTimeout(60000, () => {
-                currentRequest.destroy();
-                cleanupAndReject(new Error('Timeout na requisição de download'));
-            });
-        } catch (error) {
-            cleanupAndReject(error);
-        }
-    });
 }
 
 // Executar o programa
