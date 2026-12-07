@@ -141,15 +141,27 @@ if (!fs.existsSync(CONFIG_FILE)) {
 }
 
 // Configurar manipuladores de eventos para terminar graciosamente
-process.on('SIGINT', cleanup);
-process.on('SIGTERM', cleanup);
+process.on('SIGINT', () => cleanup());
+process.on('SIGTERM', () => cleanup());
 process.on('uncaughtException', (error) => {
     console.error('Erro não tratado:', error);
-    cleanup();
+    cleanup(1); // código != 0: o servidor tenta de novo
 });
 
+// Se o servidor que nos lançou morrer, terminar também (o servidor retoma o download no arranque)
+if (process.env.PARENT_PID) {
+    const parentPid = parseInt(process.env.PARENT_PID, 10);
+    setInterval(() => {
+        try { process.kill(parentPid, 0); } catch (e) { console.log('Servidor terminou; a sair.'); process.exit(3); }
+    }, 5000).unref();
+}
+
+// Episódios que falharam mesmo após repetições: o servidor vê o código 2 e tenta de novo o anime mais tarde
+let failedEpisodes = 0;
+process.on('exit', () => { if (failedEpisodes && !process.exitCode) process.exitCode = 2; });
+
 // Função para limpeza quando o programa é interrompido
-function cleanup() {
+function cleanup(exitCode = 0) {
     console.log('\nPrograma interrompido.');
     
     // Limpar a fila quando o processo for cancelado
@@ -165,7 +177,7 @@ function cleanup() {
     saveDownloadStatus();
     
     console.log('Download cancelado. Encerrando programa.');
-    process.exit(0);
+    process.exit(exitCode);
 }
 
 // Função para normalizar nomes de animes para pesquisa e armazenamento
@@ -184,6 +196,9 @@ function normalizeAnimeNameForSearch(name) {
 // Função principal
 async function main() {
     try {
+        // Lançado pelo servidor: a fila/retoma é gerida por ele (server-queue.json); uma fila antiga deste ficheiro não manda
+        if (process.env.DOWNLOAD_SINGLE_ANIME || process.env.DOWNLOAD_ANIME_FILTER) clearQueue();
+        
         // Verificar se há uma fila de episódios pendente para retomar
         if (episodeQueue.episodes.length > 0 && episodeQueue.currentAnime) {
             console.log('\n╔════════════════════════════════════════════════════════╗');
@@ -573,8 +588,17 @@ IconIndex=0
         
         // Baixar o arquivo
         try {
-            // Baixar para arquivo temporário
-            await downloadHls(selectedLink.url, tempFilePath, animeEntry.name);
+            // Baixar para arquivo temporário; em falha tenta de novo (o .temp guarda os segmentos já descarregados)
+            for (let attempt = 1; ; attempt++) {
+                try {
+                    await downloadHls(selectedLink.url, tempFilePath, animeEntry.name);
+                    break;
+                } catch (err) {
+                    if (attempt === 3) throw err;
+                    console.log(`Falha no episódio ${episodeNumber} (${err.message}); nova tentativa ${attempt + 1}/3 em ${attempt * 10}s`);
+                    await new Promise(r => setTimeout(r, attempt * 10000));
+                }
+            }
             
             // Verificar se o arquivo temporário foi baixado corretamente
             const fileStats = fs.statSync(tempFilePath);
@@ -607,10 +631,8 @@ IconIndex=0
                 episodeNumber: episodeNumber
             });
             
-            // Limpar arquivo temporário se existir
-            if (fs.existsSync(tempFilePath)) {
-                fs.unlinkSync(tempFilePath);
-            }
+            // O .temp (e o .part) ficam: a próxima tentativa continua de onde parou
+            failedEpisodes++;
             
             // Limpar arquivo final se existir (parcialmente)
             if (fs.existsSync(filePath)) {
@@ -776,16 +798,28 @@ async function downloadHls(url, destination, animeName) {
     const parts = [map, ...playlist.filter(l => !l.startsWith('#'))].filter(Boolean)
         .map(p => new URL(p, playlistUrl).href);
 
-    const out = fs.createWriteStream(destination);
+    // Retomar: o .part guarda quantos segmentos (e bytes) já estão no .temp; continua a partir daí
+    const partFile = `${destination}.part`;
+    let done = 0, bytes = 0;
     try {
+        const saved = JSON.parse(fs.readFileSync(partFile, 'utf8'));
+        if (saved.total === parts.length && fs.statSync(destination).size >= saved.bytes) ({ done, bytes } = saved);
+    } catch (e) { /* sem progresso guardado: começa do zero */ }
+    if (done) console.log(`A retomar o episódio a partir do segmento ${done + 1}/${parts.length}`);
+
+    const fd = fs.openSync(destination, done ? 'r+' : 'w');
+    try {
+        fs.ftruncateSync(fd, bytes); // descarta um segmento que tenha ficado escrito a meio
         let lastPercent = -10;
-        for (let i = 0; i < parts.length; i++) {
+        for (let i = done; i < parts.length; i++) {
             let data;
             for (let attempt = 1; ; attempt++) {
                 try { data = await get(parts[i], 'bin'); break; }
                 catch (e) { if (attempt === 3) throw e; await new Promise(r => setTimeout(r, 1000 * attempt)); }
             }
-            if (!out.write(data)) await new Promise(r => out.once('drain', r));
+            fs.writeSync(fd, data, 0, data.length, bytes);
+            bytes += data.length;
+            fs.writeFileSync(partFile, JSON.stringify({ total: parts.length, done: i + 1, bytes }));
 
             const percent = Math.floor(((i + 1) / parts.length) * 100);
             if (percent >= lastPercent + 10) {
@@ -798,10 +832,10 @@ async function downloadHls(url, destination, animeName) {
                 }
             }
         }
-        await new Promise((res, rej) => out.end(err => err ? rej(err) : res()));
+        fs.closeSync(fd);
+        fs.rmSync(partFile, { force: true });
     } catch (err) {
-        out.destroy();
-        fs.rmSync(destination, { force: true });
+        fs.closeSync(fd); // o .temp e o .part ficam para a próxima tentativa
         throw err;
     }
 }

@@ -1120,29 +1120,90 @@ async function startEpisodeTooHigh(title, url, startEpisode) {
     }
 }
 
-// Fila de downloads: o downloader grava o estado em ficheiros partilhados, por isso corre um de cada vez.
-// Os pedidos seguintes esperam aqui (por ordem) e arrancam quando o atual termina.
-const downloadQueue = []; // [{ title, quality, startEpisode }]
+// ===== Gestor da fila de downloads =====
+// O downloader grava o estado em ficheiros partilhados, por isso corre UM anime de cada vez; os pedidos
+// seguintes esperam aqui, por ordem. A fila e o download em curso ficam em disco (server-queue.json):
+// se o servidor reiniciar ou o downloader falhar, o anime é retomado — os episódios já descarregados são
+// saltados e o episódio interrompido continua dos segmentos que já tinha.
+const QUEUE_STATE_FILE = path.join(__dirname, 'server-queue.json');
+const MAX_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 30000;
+const downloadQueue = [];            // [{ title, quality, startEpisode, attempts }]
+const retryTimers = new Map();       // title -> timeout (à espera para tentar de novo)
+const cancelledTitles = new Set();   // cancelados pelo utilizador: não repetir
+let activeJob = null;                // item a descarregar agora
 
-function startSingleDownload({ title }) {
+function saveQueueState() {
+    try {
+        fs.writeFileSync(QUEUE_STATE_FILE, JSON.stringify({ queue: downloadQueue, active: activeJob }, null, 2));
+    } catch (err) {
+        console.error('[QUEUE] Erro ao guardar a fila:', err.message);
+    }
+}
+
+const isQueuedOrRunning = (title) =>
+    activeDownloadProcesses.has(title) || retryTimers.has(title) || downloadQueue.some(q => q.title === title);
+
+function enqueueDownload(job, { front = false } = {}) {
+    if (front) downloadQueue.unshift({ attempts: 0, ...job }); else downloadQueue.push({ attempts: 0, ...job });
+    saveQueueState();
+    pumpDownloadQueue();
+}
+
+function startSingleDownload(job) {
+    const { title } = job;
+    activeJob = job;
+    saveQueueState();
     const animeProcess = spawn(process.execPath || 'node', [path.join(__dirname, 'anime-downloader.js')], {
-        env: { ...process.env, DOWNLOAD_SINGLE_ANIME: title },
+        // PARENT_PID: o downloader termina sozinho se o servidor morrer (evita processos órfãos a pisar o retomar)
+        env: { ...process.env, DOWNLOAD_SINGLE_ANIME: title, PARENT_PID: String(process.pid) },
         detached: true
     });
     activeDownloadProcesses.set(title, animeProcess);
-    console.log(`[DOWNLOAD] Processo iniciado para "${title}" (PID: ${animeProcess.pid})`);
+    console.log(`[DOWNLOAD] Processo iniciado para "${title}" (PID: ${animeProcess.pid}, tentativa ${job.attempts + 1})`);
     animeProcess.stdout.on('data', (data) => console.log(`[${title}]: ${data}`));
     animeProcess.stderr.on('data', (data) => console.error(`[${title}] Error: ${data}`));
     animeProcess.on('close', (code) => {
         console.log(`Download process for ${title} exited with code ${code}`);
         activeDownloadProcesses.delete(title);
+        activeJob = null;
+        if (cancelledTitles.delete(title)) {
+            // cancelado pelo utilizador: não repetir
+        } else if (code !== 0 && job.attempts + 1 < MAX_ATTEMPTS) {
+            // falha (rede, episódio em falta...): tentar de novo mais tarde, a retomar o que ficou a meio
+            const delay = RETRY_DELAY_MS * (job.attempts + 1);
+            console.log(`[QUEUE] "${title}" falhou (código ${code}); nova tentativa em ${delay / 1000}s`);
+            retryTimers.set(title, setTimeout(() => {
+                retryTimers.delete(title);
+                enqueueDownload({ ...job, attempts: job.attempts + 1 }, { front: true });
+            }, delay));
+        }
+        saveQueueState();
         pumpDownloadQueue();
     });
     animeProcess.unref();
 }
 
 function pumpDownloadQueue() {
-    if (activeDownloadProcesses.size === 0 && downloadQueue.length > 0) startSingleDownload(downloadQueue.shift());
+    if (activeDownloadProcesses.size === 0 && downloadQueue.length > 0) {
+        startSingleDownload(downloadQueue.shift());
+    }
+}
+
+// No arranque: retomar o que ficou a meio (download em curso + fila). Espera um pouco para o
+// downloader antigo, se ainda estiver vivo, detetar que o servidor morreu e sair.
+try {
+    if (fs.existsSync(QUEUE_STATE_FILE)) {
+        const saved = JSON.parse(fs.readFileSync(QUEUE_STATE_FILE, 'utf8'));
+        const jobs = [...(saved.active ? [saved.active] : []), ...(saved.queue || [])];
+        if (jobs.length > 0) {
+            console.log(`[QUEUE] A retomar ${jobs.length} download(s) guardado(s): ${jobs.map(j => j.title).join(', ')}`);
+            downloadQueue.push(...jobs);
+            setTimeout(pumpDownloadQueue, 8000);
+        }
+    }
+} catch (err) {
+    console.error('[QUEUE] Erro ao ler a fila guardada:', err.message);
 }
 
 // Download a single anime
@@ -1190,12 +1251,11 @@ app.post('/api/animes/:id/download', async (req, res) => {
         }
         
         // Já a descarregar ou já na fila: não duplicar
-        if (activeDownloadProcesses.has(title) || downloadQueue.some(q => q.title === title)) {
+        if (isQueuedOrRunning(title)) {
             return res.status(409).json({ message: 'Este anime já está a descarregar ou na fila' });
         }
         const busy = activeDownloadProcesses.size > 0;
-        downloadQueue.push({ title, quality: finalQuality, startEpisode: finalStart });
-        pumpDownloadQueue();
+        enqueueDownload({ title, quality: finalQuality, startEpisode: finalStart });
         
         res.json({ success: true, message: busy ? 'Download adicionado à fila' : 'Download started', queued: busy, animeId: `anime-${idNum}`, title });
     } catch (error) {
@@ -1240,7 +1300,7 @@ app.post('/api/download-all', async (req, res) => {
             });
         }
         
-        if (activeDownloadProcesses.size > 0 || downloadQueue.length > 0) {
+        if (activeDownloadProcesses.size > 0 || downloadQueue.length > 0 || retryTimers.size > 0) {
             return res.status(409).json({ message: 'Já existe um download em curso; espera que termine ou cancela-o' });
         }
         // Spawn downloader process - ele vai processar apenas animes legendados
@@ -1296,8 +1356,12 @@ app.post('/api/cancel-download', (req, res) => {
         
         // Se não especificar título, cancela todos
         if (!animeTitle || animeTitle === 'all') {
-            let canceledCount = downloadQueue.length;
+            let canceledCount = downloadQueue.length + retryTimers.size;
             downloadQueue.length = 0;
+            retryTimers.forEach(clearTimeout);
+            retryTimers.clear();
+            activeDownloadProcesses.forEach((_, t) => cancelledTitles.add(t));
+            saveQueueState();
             for (const [title, childProcess] of activeDownloadProcesses.entries()) {
                 try {
                     // No Windows, usar taskkill para matar o processo e seus filhos
@@ -1313,7 +1377,7 @@ app.post('/api/cancel-download', (req, res) => {
                     console.error(`Erro ao cancelar processo ${title}:`, err);
                 }
             }
-            activeDownloadProcesses.clear();
+            // (o 'close' de cada processo tira-o de activeDownloadProcesses)
             
             // Limpar a fila de downloads do status
             try {
@@ -1345,9 +1409,13 @@ app.post('/api/cancel-download', (req, res) => {
         }
         
         // Se ainda está só na fila, basta tirá-lo de lá
-        const queuedIdx = downloadQueue.findIndex(q => q.title.toLowerCase() === String(animeTitle).toLowerCase());
-        if (queuedIdx !== -1) {
-            downloadQueue.splice(queuedIdx, 1);
+        const wanted = String(animeTitle).toLowerCase();
+        const queuedIdx = downloadQueue.findIndex(q => q.title.toLowerCase() === wanted);
+        const timerKey = [...retryTimers.keys()].find(k => k.toLowerCase() === wanted);
+        if (queuedIdx !== -1 || timerKey) {
+            if (queuedIdx !== -1) downloadQueue.splice(queuedIdx, 1);
+            if (timerKey) { clearTimeout(retryTimers.get(timerKey)); retryTimers.delete(timerKey); }
+            saveQueueState();
             return res.json({ success: true, message: 'Removido da fila' });
         }
         
@@ -1381,7 +1449,7 @@ app.post('/api/cancel-download', (req, res) => {
                     childProcess.kill('SIGTERM');
                 }
             }
-            activeDownloadProcesses.delete(foundKey);
+            cancelledTitles.add(foundKey);
             
             // Limpar a fila de downloads do status
             try {
@@ -1535,7 +1603,8 @@ app.get('/api/download-status', (req, res) => {
         }
         
         // Animes à espera na fila do servidor, por ordem de pedido (depois dos que o downloader já lista)
-        for (const q of downloadQueue) {
+        const waiting = [...downloadQueue, ...[...retryTimers.keys()].map(t => ({ title: t }))];
+        for (const q of waiting) {
             if (!status.queue.some(x => x.name === q.title)) {
                 status.queue.push({ name: q.title, displayName: q.title.replace(/-/g, ' '), quality: q.quality, startEpisode: q.startEpisode, status: 'queued' });
             }
