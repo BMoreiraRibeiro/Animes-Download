@@ -62,10 +62,12 @@ async function lookupAnime(title, url) {
 }
 
 async function lookupAnimeUncached(title, url) {
-    const found = isSeriesUrl(url) ? { id: idFromUrl(url), title } : (await searchAnimes(title))[0];
-    if (!found) return null;
-    const episodes = await getSeriesEpisodes(found.id);
-    return { id: found.id, title: found.title, lastEpisode: Math.max(0, ...episodes.map(e => e.number)) };
+    const lastOf = async (id, t) => ({ id, title: t, lastEpisode: Math.max(0, ...(await getSeriesEpisodes(id)).map(e => e.number)) });
+    if (isSeriesUrl(url)) {
+        try { return await lastOf(idFromUrl(url), title); } catch (e) { /* URL inválido/antigo: tenta pelo nome */ }
+    }
+    const found = title && (await searchAnimes(title))[0];
+    return found ? lastOf(found.id, found.title) : null;
 }
 
 module.exports = { getSeriesEpisodes, lookupAnime, SITE_URL, USER_AGENT, apiGet, idFromUrl, episodeIdFromUrl, isSeriesUrl, searchAnimes };

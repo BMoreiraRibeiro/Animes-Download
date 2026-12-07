@@ -1581,7 +1581,30 @@ const homeRoute = (key, limit, extra) => async (req, res) => {
 };
 
 app.get('/api/top10', homeRoute('top-10', 10, (a, i) => ({ rank: i + 1 })));
-app.get('/api/latest', homeRoute('new-episodes', 12, (a) => ({ rating: `EP ${a.number}` })));
+// "Novos episódios": os itens da home trazem o id do EPISÓDIO, não o do anime; resolvemos o anime (guardado em cache)
+const episodeAnimeCache = new Map(); // id do episódio -> id do anime
+app.get('/api/latest', async (req, res) => {
+    try {
+        const home = await apiGet('/home');
+        const seen = new Set();
+        const eps = home.carousels.find(c => c.key === 'new-episodes').items
+            .filter(e => !seen.has(e.titles.BR) && seen.add(e.titles.BR))
+            .slice(0, 12);
+        const items = await Promise.all(eps.map(async e => {
+            if (!episodeAnimeCache.has(e.id)) episodeAnimeCache.set(e.id, (await apiGet(`/episode/${e.id}`)).anime.id);
+            return {
+                title: Object.values(e.titles)[0],
+                imageUrl: e.poster_src,
+                url: `${SITE_URL}/anime/${episodeAnimeCache.get(e.id)}`,
+                rating: `${e.season > 1 ? `T${e.season} ` : ''}EP ${e.number}`
+            };
+        }));
+        res.json(items);
+    } catch (error) {
+        console.error('Error fetching latest:', error.message || error);
+        res.status(500).json({ error: error.message });
+    }
+});
 app.get('/api/featured', homeRoute('top-airing', 12));
 
 // Helper function to search for anime image (poster do melhor resultado da pesquisa)
