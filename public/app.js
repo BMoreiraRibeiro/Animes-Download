@@ -1188,8 +1188,9 @@ confirmDownloadBtn.addEventListener('click', async () => {
             throw new Error(err.message || 'Erro ao iniciar download');
         }
 
+        const started = await res.json();
         downloadModal.hide();
-        showAlert('Download iniciado com as configurações selecionadas', 'success');
+        showAlert(started.queued ? 'Download adicionado à fila (começa quando o atual terminar)' : 'Download iniciado com as configurações selecionadas', 'success');
 
         // Abrir modal de progresso e iniciar polling do status
         openProgressModal();
@@ -1370,11 +1371,11 @@ function renderDownloadStatusInModal(status) {
 
     // Queue
     if (status.queue && status.queue.length > 0) {
-        modalQueueList.innerHTML = status.queue.map(item => {
+        modalQueueList.innerHTML = status.queue.map((item, i) => {
             const title = (item.name || item.title || '').replace(/-/g, ' ');
             const badge = item.quality ? `<span class="badge bg-secondary ms-2">${item.quality}</span>` : '';
             const extra = item.startEpisode ? `<small class="text-muted ms-2">desde ep. ${item.startEpisode}</small>` : '';
-            return `<li class="list-group-item d-flex justify-content-between align-items-center">${title}${badge}${extra}</li>`;
+            return `<li class="list-group-item d-flex justify-content-between align-items-center"><span><strong>${i + 1}.</strong> ${title}</span><span>${badge}${extra}</span></li>`;
         }).join('');
     } else if (status.episodeQueue && status.episodeQueue.episodes && status.episodeQueue.episodes.length > 0) {
         // Mostrar fila de episódios do anime atual
