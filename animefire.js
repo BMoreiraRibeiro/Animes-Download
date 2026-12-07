@@ -51,7 +51,17 @@ async function getSeriesEpisodes(animeId) {
 }
 
 // Anime a que o nome/URL se refere + último episódio existente (null se não encontrado)
+const lookupCache = new Map(); // chave -> { at, info }; 10 min
 async function lookupAnime(title, url) {
+    const key = `${title}|${url}`;
+    const hit = lookupCache.get(key);
+    if (hit && Date.now() - hit.at < 600000) return hit.info;
+    const info = await lookupAnimeUncached(title, url);
+    lookupCache.set(key, { at: Date.now(), info });
+    return info;
+}
+
+async function lookupAnimeUncached(title, url) {
     const found = isSeriesUrl(url) ? { id: idFromUrl(url), title } : (await searchAnimes(title))[0];
     if (!found) return null;
     const episodes = await getSeriesEpisodes(found.id);

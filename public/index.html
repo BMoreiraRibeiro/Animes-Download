@@ -59,6 +59,11 @@
                         </button>
                     </li>
                     <li class="nav-item" role="presentation">
+                        <button class="nav-link" id="mine-tab" data-bs-toggle="tab" data-bs-target="#mine-content" type="button" role="tab">
+                            <i class="bi bi-collection-play-fill"></i> Os meus animes
+                        </button>
+                    </li>
+                    <li class="nav-item" role="presentation">
                         <button class="nav-link" id="latest-tab" data-bs-toggle="tab" data-bs-target="#latest-content" type="button" role="tab">
                             <i class="bi bi-clock-fill"></i> Últimos Adicionados
                         </button>
@@ -78,6 +83,19 @@
                     <div class="tab-pane fade" id="top10-content" role="tabpanel">
                         <div class="row" id="top10-list">
                             <p class="text-center">Carregando top 10...</p>
+                        </div>
+                    </div>
+                    
+                    <!-- Os meus animes Tab -->
+                    <div class="tab-pane fade" id="mine-content" role="tabpanel">
+                        <div class="d-flex justify-content-end mb-2">
+                            <button class="btn btn-sm btn-outline-secondary" id="mine-refresh"><i class="bi bi-arrow-clockwise"></i> Atualizar</button>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="table table-sm align-middle">
+                                <thead><tr><th>Anime</th><th>Estado</th><th style="min-width:180px">Episódios descarregados</th><th>Qualidade</th></tr></thead>
+                                <tbody id="mine-list"><tr><td colspan="4" class="text-center">Carregando...</td></tr></tbody>
+                            </table>
                         </div>
                     </div>
                     

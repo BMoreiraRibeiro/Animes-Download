@@ -411,6 +411,56 @@ async function loadFeatured() {
     await loadAnimeList('featured', 'featured-list', 12);
 }
 
+// ===== Os meus animes: estado e episódios descarregados =====
+const escapeHtml = (t) => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const totalEpisodesCache = {}; // título -> último episódio existente
+
+async function loadMine() {
+    const list = document.getElementById('mine-list');
+    try {
+        const [animes, status] = await Promise.all([
+            fetch(ANIMES_URL).then(r => r.json()),
+            fetch(DOWNLOAD_STATUS_URL).then(r => r.json())
+        ]);
+        if (!animes.length) {
+            list.innerHTML = '<tr><td colspan="4" class="text-center text-muted">Ainda não adicionaste animes.</td></tr>';
+            return;
+        }
+        // total de episódios no site (em cache; o servidor também guarda 10 min)
+        await Promise.all(animes.filter(a => !(a.title in totalEpisodesCache)).map(async a => {
+            try {
+                const params = new URLSearchParams({ title: a.displayTitle, url: a.animeUrl || '' });
+                totalEpisodesCache[a.title] = (await (await fetch(`${API_URL}/anime-info?${params}`)).json()).lastEpisode || 0;
+            } catch (e) { totalEpisodesCache[a.title] = 0; }
+        }));
+
+        const cur = status.current;
+        list.innerHTML = animes.map(a => {
+            const total = totalEpisodesCache[a.title] || 0;
+            const done = a.episodes.filter(e => !e.isUrl).length;
+            const queued = (status.queue || []).some(q => q.name === a.title);
+            let state, cls;
+            if (cur && cur.name === a.title) {
+                const d = cur.details || {};
+                state = `${formatStatusText(cur.status)}${d.currentEpisode ? ` (ep. ${d.currentEpisode}/${d.totalEpisodes}${d.downloadPercent ? `, ${d.downloadPercent}%` : ''})` : ''}`;
+                cls = cur.status.startsWith('error') ? 'danger' : 'primary';
+            } else if (queued) { state = 'Na fila'; cls = 'info'; }
+            else if (total && done >= total) { state = 'Completo'; cls = 'success'; }
+            else if (done > 0) { state = 'Incompleto'; cls = 'warning'; }
+            else { state = 'Por descarregar'; cls = 'secondary'; }
+            const pct = total ? Math.min(100, Math.round(done / total * 100)) : 0;
+            return `<tr>
+                <td>${escapeHtml(a.displayTitle)}<div class="small text-muted ms-0">desde o ep. ${a.startEpisode}</div></td>
+                <td><span class="badge text-bg-${cls}">${escapeHtml(state)}</span></td>
+                <td><div class="progress" style="height:8px"><div class="progress-bar bg-success" style="width:${pct}%"></div></div>
+                    <small>${done}${total ? ` / ${total}` : ''}</small></td>
+                <td>${escapeHtml(a.quality)}</td></tr>`;
+        }).join('');
+    } catch (err) {
+        list.innerHTML = `<tr><td colspan="4" class="text-danger">Erro ao carregar: ${escapeHtml(err.message)}</td></tr>`;
+    }
+}
+
 async function loadLatest() {
     await loadAnimeList('latest', 'latest-list', 12);
 }
@@ -1860,6 +1910,13 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('theme-toggle').addEventListener('click', () => {
         applyTheme(document.documentElement.getAttribute('data-bs-theme') === 'dark' ? 'light' : 'dark');
     });
+    
+    // "Os meus animes": atualiza ao abrir o separador, no botão, e a cada 5 s só enquanto está visível
+    document.getElementById('mine-tab').addEventListener('shown.bs.tab', loadMine);
+    document.getElementById('mine-refresh').addEventListener('click', loadMine);
+    setInterval(() => {
+        if (document.getElementById('mine-content').classList.contains('active') && !document.hidden && homeView.style.display !== 'none') loadMine();
+    }, 5000);
     
     addAnimeBtn.addEventListener('click', () => openAnimeModal());
     downloadAllBtn.addEventListener('click', startDownloadAll);
