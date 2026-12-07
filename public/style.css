@@ -100,12 +100,10 @@ body {
 
 .anime-card-img-title {
     position: absolute;
-    bottom: 0;
-    left: 0;
-    padding: 15px;
-    box-sizing: content-box; /* senão o padding come o max-height e a 2.ª linha fica cortada */
-    width: auto;
-    right: 0;
+    /* margem em vez de padding: com padding, a 3.ª linha do line-clamp aparecia na área do padding */
+    bottom: 15px;
+    left: 15px;
+    right: 15px;
     color: white;
     z-index: 2;
     font-weight: bold;
@@ -167,7 +165,9 @@ body {
     
     .anime-card-img-title {
         font-size: 1rem;
-        padding: 10px;
+        bottom: 10px;
+        left: 10px;
+        right: 10px;
     }
     
     .card-footer .btn {
