@@ -5,6 +5,7 @@ const { spawn, exec } = require('child_process');
 const bodyParser = require('body-parser');
 const { lookupAnime, SITE_URL, apiGet, isSeriesUrl, searchAnimes } = require('./animefire');
 const sanitize = require('sanitize-filename'); // Importar módulo sanitize-filename
+const { currentSlot, share } = require('./schedule');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -1285,6 +1286,74 @@ app.post('/api/animes/:id/download', async (req, res) => {
     }
 });
 
+// Um trabalho por anime na fila do servidor: dá para cancelar um a um e retoma após reiniciar.
+// Os arquivados ficam de fora.
+async function enqueueAll(entries) {
+    const animeList = [];
+    const skippedAnimes = [];
+    for (const entry of entries.filter(e => !isArchivedTitle(e.title))) {
+        if (await checkAnimeIsLegendado(entry.title)) {
+            animeList.push(entry);
+        } else {
+            skippedAnimes.push(entry.displayTitle || entry.title);
+            console.log(`Skipping "${entry.displayTitle || entry.title}" - not available with subtitles`);
+        }
+    }
+    const pending = animeList.filter(e => !isQueuedOrRunning(e.title));
+    pending.forEach(e => enqueueDownload({ title: e.title, quality: e.quality, startEpisode: e.startEpisode }));
+    return { animeList, skippedAnimes, pending };
+}
+
+function isArchivedTitle(title) {
+    return [title, title.replace(/-/g, ' '), ANIME_ALIASES[title]]
+        .filter(Boolean).map(n => sanitize(n)).filter(Boolean)
+        .some(n => fs.existsSync(path.join(ARCHIVE_FOLDER, n)));
+}
+
+// Download automático (configurado nas Configurações)
+const SCHEDULE_FILE = path.join(DATA_DIR, 'schedule.json');
+const SCHEDULE_DEFAULT = { period: 'off', times: 1, hour: 3, lastSlot: null };
+function loadSchedule() {
+    try {
+        return { ...SCHEDULE_DEFAULT, ...JSON.parse(fs.readFileSync(SCHEDULE_FILE, 'utf8')) };
+    } catch (e) {
+        if (e.code !== 'ENOENT') console.error('[SCHEDULE] schedule.json ilegível:', e.message);
+        return { ...SCHEDULE_DEFAULT };
+    }
+}
+const saveSchedule = (schedule) => fs.writeFileSync(SCHEDULE_FILE, JSON.stringify(schedule, null, 2));
+
+function scheduleInfo(schedule) {
+    const total = readAnimeList().filter(e => !isArchivedTitle(e.title)).length;
+    const next = schedule.period === 'off' ? null : currentSlot(schedule).next;
+    return { period: schedule.period, times: schedule.times, hour: schedule.hour, total, next };
+}
+
+app.get('/api/schedule', (req, res) => res.json(scheduleInfo(loadSchedule())));
+app.put('/api/schedule', (req, res) => {
+    const { period, times, hour } = req.body || {};
+    if (!['off', 'day', 'week'].includes(period) || !Number.isInteger(times) || times < 1 || times > 14 ||
+        !Number.isInteger(hour) || hour < 0 || hour > 23) {
+        return res.status(400).json({ error: 'Agendamento inválido' });
+    }
+    const schedule = { period, times, hour };
+    // A primeira execução é no próximo horário, não no momento em que se guarda
+    schedule.lastSlot = period === 'off' ? null : currentSlot(schedule).id;
+    saveSchedule(schedule);
+    res.json(scheduleInfo(schedule));
+});
+
+async function runSchedule() {
+    const schedule = loadSchedule();
+    if (schedule.period === 'off') return;
+    const slot = currentSlot(schedule);
+    if (slot.id === schedule.lastSlot) return;
+    saveSchedule({ ...schedule, lastSlot: slot.id });
+    const { pending } = await enqueueAll(share(readAnimeList(), schedule.times, slot.index));
+    console.log(`[SCHEDULE] Parte ${slot.index + 1}/${schedule.times}: ${pending.length} anime(s) na fila`);
+}
+setInterval(() => runSchedule().catch(e => console.error('[SCHEDULE]', e.message)), 60000);
+
 // Start downloading all animes
 app.post('/api/download-all', async (req, res) => {
     try {
@@ -1297,37 +1366,16 @@ app.post('/api/download-all', async (req, res) => {
             });
         }
         
-        const animeList = [];
-        const skippedAnimes = [];
-        
-        // Check each anime if it's legendado
-        for (const entry of entries) {
-            const title = entry.title;
-            
-            // Check if anime is legendado
-            const isLegendado = await checkAnimeIsLegendado(title);
-            if (isLegendado) {
-                animeList.push(entry);
-            } else {
-                skippedAnimes.push(entry.displayTitle || title);
-                console.log(`Skipping "${entry.displayTitle || title}" - not available with subtitles`);
-            }
-        }
-        
+        const { animeList, skippedAnimes, pending } = await enqueueAll(entries);
         if (animeList.length === 0) {
             return res.status(404).json({ 
                 error: 'Nenhum anime legendado encontrado para download',
                 skippedAnimes
             });
         }
-        
-        // Um trabalho por anime na fila do servidor: dá para cancelar um a um e retoma após reiniciar
-        const pending = animeList.filter(e => !isQueuedOrRunning(e.title));
         if (pending.length === 0) {
             return res.status(409).json({ message: 'Todos os animes já estão a descarregar ou na fila' });
         }
-        pending.forEach(e => enqueueDownload({ title: e.title, quality: e.quality, startEpisode: e.startEpisode }));
-        
         res.json({ success: true, message: 'Download of subtitled animes started', count: pending.length });
     } catch (error) {
         console.error('Error starting download of all animes:', error);

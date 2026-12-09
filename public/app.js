@@ -242,70 +242,67 @@ async function cancelDownload() {
 }
 
 // Navigation
-homeLink.addEventListener('click', (e) => {
-    e.preventDefault();
-    homeView.style.display = 'block';
-    settingsView.style.display = 'none';
-    statusView.style.display = 'none';
-    homeLink.classList.add('active');
-    settingsLink.classList.remove('active');
-    statusLink.classList.remove('active');
-    archiveLink.classList.remove('active');
-});
-
-settingsLink.addEventListener('click', (e) => {
-    e.preventDefault();
-    homeView.style.display = 'none';
-    settingsView.style.display = 'block';
-    statusView.style.display = 'none';
-    homeLink.classList.remove('active');
-    settingsLink.classList.add('active');
-    statusLink.classList.remove('active');
-    archiveLink.classList.remove('active');
-    loadConfig();
-    loadDownloadFolder();
-});
-
-// Archive nav
-archiveLink.addEventListener('click', (e) => {
-    e.preventDefault();
-    homeView.style.display = 'none';
-    settingsView.style.display = 'none';
-    statusView.style.display = 'none';
-    archivedView.style.display = 'block';
-    homeLink.classList.remove('active');
-    settingsLink.classList.remove('active');
-    statusLink.classList.remove('active');
-    archiveLink.classList.add('active');
-
-    loadArchived();
+// Uma só função de navegação para todas as vistas
+const NAV = { home: 'home-link', mine: 'mine-link', archived: 'archive-link', player: 'player-link', status: 'status-link', settings: 'settings-link' };
+function showView(name) {
+    for (const [view, linkId] of Object.entries(NAV)) {
+        document.getElementById(`${view}-view`).style.display = view === name ? 'block' : 'none';
+        document.getElementById(linkId).classList.toggle('active', view === name);
+    }
+    document.getElementById('mine-menu').classList.toggle('active', name === 'mine' || name === 'archived');
+    if (name !== 'player') document.getElementById('player-video').pause();
+    clearInterval(statusRefreshInterval);
+    statusRefreshInterval = null;
+}
+function navigate(name, load) {
+    document.getElementById(NAV[name]).addEventListener('click', (e) => {
+        e.preventDefault();
+        showView(name);
+        if (load) load();
+    });
+}
+navigate('home');
+navigate('mine', () => loadMine());
+navigate('archived', () => loadArchived());
+navigate('settings', () => { loadConfig(); loadDownloadFolder(); loadSchedule(); });
+navigate('status', () => {
+    loadDownloadStatus();
+    statusRefreshInterval = setInterval(loadDownloadStatus, 5000); // Atualizar a cada 5 segundos
 });
 
 backToHomeBtn.addEventListener('click', (e) => {
     e.preventDefault();
-    archivedView.style.display = 'none';
-    homeView.style.display = 'block';
-    archiveLink.classList.remove('active');
-    homeLink.classList.add('active');
+    showView('mine');
+    loadMine();
 });
 
-statusLink.addEventListener('click', (e) => {
+// Download automático
+function renderSchedule(s) {
+    document.getElementById('schedule-period').value = s.period;
+    document.getElementById('schedule-times').value = s.times;
+    document.getElementById('schedule-hour').value = s.hour;
+    document.getElementById('schedule-info').textContent = s.period === 'off'
+        ? 'Desligado. Quando ligado, os animes são repartidos pelas execuções.'
+        : `${s.times} execução(ões) por ${s.period === 'day' ? 'dia' : 'semana'}, cerca de ${Math.ceil(s.total / s.times)} de ${s.total} animes em cada. Próxima: ${new Date(s.next).toLocaleString('pt-PT')}.`;
+}
+async function loadSchedule() {
+    const res = await fetch(`${API_URL}/schedule`);
+    if (res.ok) renderSchedule(await res.json());
+}
+document.getElementById('schedule-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    homeView.style.display = 'none';
-    settingsView.style.display = 'none';
-    statusView.style.display = 'block';
-    homeLink.classList.remove('active');
-    settingsLink.classList.remove('active');
-    statusLink.classList.add('active');
-    
-    // Carregar status inicial
-    loadDownloadStatus();
-    
-    // Configurar atualização periódica
-    if (statusRefreshInterval) {
-        clearInterval(statusRefreshInterval);
-    }
-    statusRefreshInterval = setInterval(loadDownloadStatus, 5000); // Atualizar a cada 5 segundos
+    const res = await fetch(`${API_URL}/schedule`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            period: document.getElementById('schedule-period').value,
+            times: Number(document.getElementById('schedule-times').value),
+            hour: Number(document.getElementById('schedule-hour').value)
+        })
+    });
+    if (!res.ok) return showToast('Não foi possível guardar o agendamento', 'danger', 'Erro');
+    renderSchedule(await res.json());
+    showToast('Agendamento guardado', 'success', 'Configurações');
 });
 
 // Load animes
@@ -1928,10 +1925,9 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     
     // "Os meus animes": atualiza ao abrir o separador, no botão, e a cada 5 s só enquanto está visível
-    document.getElementById('mine-tab').addEventListener('shown.bs.tab', loadMine);
     document.getElementById('mine-refresh').addEventListener('click', loadMine);
     setInterval(() => {
-        if (document.getElementById('mine-content').classList.contains('active') && !document.hidden && homeView.style.display !== 'none') loadMine();
+        if (document.getElementById('mine-view').style.display !== 'none' && !document.hidden) loadMine();
     }, 5000);
     
     addAnimeBtn.addEventListener('click', () => openAnimeModal());
@@ -1950,19 +1946,4 @@ document.addEventListener('DOMContentLoaded', () => {
     if (cancelDownloadStatusBtn) {
         cancelDownloadStatusBtn.addEventListener('click', cancelDownload);
     }
-    
-    // Unload interval when navigating away from status page
-    homeLink.addEventListener('click', () => {
-        if (statusRefreshInterval) {
-            clearInterval(statusRefreshInterval);
-            statusRefreshInterval = null;
-        }
-    });
-    
-    settingsLink.addEventListener('click', () => {
-        if (statusRefreshInterval) {
-            clearInterval(statusRefreshInterval);
-            statusRefreshInterval = null;
-        }
-    });
 });

@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
+    <nav class="navbar navbar-expand-xl navbar-dark bg-dark">
         <div class="container">
             <a class="navbar-brand" href="#">Anime Downloader</a>
             <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
@@ -20,19 +20,23 @@
             <div class="collapse navbar-collapse" id="navbarNav">
                 <ul class="navbar-nav me-auto">
                     <li class="nav-item">
-                        <a class="nav-link active" href="#" id="home-link">Home</a>
+                        <a class="nav-link active" href="#" id="home-link"><i class="bi bi-house-door"></i> Home</a>
+                    </li>
+                    <li class="nav-item dropdown">
+                        <a class="nav-link dropdown-toggle" href="#" id="mine-menu" role="button" data-bs-toggle="dropdown" aria-expanded="false"><i class="bi bi-collection-play"></i> Os meus animes</a>
+                        <ul class="dropdown-menu">
+                            <li><a class="dropdown-item" href="#" id="mine-link"><i class="bi bi-list-ul"></i> Ver todos</a></li>
+                            <li><a class="dropdown-item" href="#" id="archive-link"><i class="bi bi-archive"></i> Arquivados</a></li>
+                        </ul>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link" href="#" id="settings-link">Configurações</a>
+                        <a class="nav-link" href="#" id="player-link"><i class="bi bi-play-btn"></i> Ver episódios</a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link" href="#" id="archive-link">Arquivados</a>
+                        <a class="nav-link" href="#" id="status-link"><i class="bi bi-cloud-download"></i> Status de download</a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link" href="#" id="status-link">Status</a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link" href="#" id="player-link">Ver episódios</a>
+                        <a class="nav-link" href="#" id="settings-link"><i class="bi bi-gear"></i> Configurações</a>
                     </li>
                 </ul>
                 <div class="d-flex gap-2">
@@ -63,11 +67,6 @@
                         </button>
                     </li>
                     <li class="nav-item" role="presentation">
-                        <button class="nav-link" id="mine-tab" data-bs-toggle="tab" data-bs-target="#mine-content" type="button" role="tab">
-                            <i class="bi bi-collection-play-fill"></i> Os meus animes
-                        </button>
-                    </li>
-                    <li class="nav-item" role="presentation">
                         <button class="nav-link" id="latest-tab" data-bs-toggle="tab" data-bs-target="#latest-content" type="button" role="tab">
                             <i class="bi bi-clock-fill"></i> Últimos Adicionados
                         </button>
@@ -87,19 +86,6 @@
                     <div class="tab-pane fade" id="top10-content" role="tabpanel">
                         <div class="row" id="top10-list">
                             <p class="text-center">Carregando top 10...</p>
-                        </div>
-                    </div>
-                    
-                    <!-- Os meus animes Tab -->
-                    <div class="tab-pane fade" id="mine-content" role="tabpanel">
-                        <div class="d-flex justify-content-end mb-2">
-                            <button class="btn btn-sm btn-outline-secondary" id="mine-refresh"><i class="bi bi-arrow-clockwise"></i> Atualizar</button>
-                        </div>
-                        <div class="table-responsive">
-                            <table class="table table-sm align-middle">
-                                <thead><tr><th>Anime</th><th>Estado</th><th style="min-width:180px">Episódios descarregados</th><th>Qualidade</th></tr></thead>
-                                <tbody id="mine-list"><tr><td colspan="4" class="text-center">Carregando...</td></tr></tbody>
-                            </table>
                         </div>
                     </div>
                     
@@ -124,6 +110,19 @@
             </div>
             <div class="row" id="anime-list">
                 <p class="text-center">Carregando animes...</p>
+            </div>
+        </div>
+
+        <div id="mine-view" style="display:none;">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <h2>Os meus animes</h2>
+                <button class="btn btn-sm btn-outline-secondary" id="mine-refresh"><i class="bi bi-arrow-clockwise"></i> Atualizar</button>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-sm align-middle">
+                    <thead><tr><th>Anime</th><th>Estado</th><th style="min-width:180px">Episódios descarregados</th><th>Qualidade</th></tr></thead>
+                    <tbody id="mine-list"><tr><td colspan="4" class="text-center">Carregando...</td></tr></tbody>
+                </table>
             </div>
         </div>
 
@@ -162,6 +161,34 @@
                 </div>
             </div>
             
+            <h3>Download automático</h3>
+            <div class="card mb-4">
+                <div class="card-body">
+                    <form id="schedule-form">
+                        <div class="row g-3 mb-2">
+                            <div class="col-md-4">
+                                <label for="schedule-period" class="form-label">Frequência</label>
+                                <select class="form-select" id="schedule-period">
+                                    <option value="off">Desligado</option>
+                                    <option value="day">Por dia</option>
+                                    <option value="week">Por semana</option>
+                                </select>
+                            </div>
+                            <div class="col-md-4">
+                                <label for="schedule-times" class="form-label">Número de execuções</label>
+                                <input type="number" class="form-control" id="schedule-times" min="1" max="14" value="1" required>
+                            </div>
+                            <div class="col-md-4">
+                                <label for="schedule-hour" class="form-label">Hora de início (0-23)</label>
+                                <input type="number" class="form-control" id="schedule-hour" min="0" max="23" value="3" required>
+                            </div>
+                        </div>
+                        <p class="text-muted small" id="schedule-info"></p>
+                        <button type="submit" class="btn btn-primary">Guardar agendamento</button>
+                    </form>
+                </div>
+            </div>
+
             <h3>Pasta de Downloads</h3>
             <div class="card">
                 <div class="card-body">
@@ -200,7 +227,7 @@
         </div>
 
         <div id="status-view" style="display: none;">
-            <h2>Status dos Downloads</h2>
+            <h2>Status de download</h2>
             
             <!-- Download atual -->
             <div class="card mb-4" id="current-download-card" style="display: none;">

@@ -122,27 +122,5 @@
             .catch(() => { list.textContent = 'Erro ao carregar a lista.'; });
     }
 
-    // Navegação igual à das outras vistas (ver app.js)
-    const view = document.getElementById('player-view');
-    const link = document.getElementById('player-link');
-    const others = ['home', 'settings', 'status', 'archived'].map(name => document.getElementById(`${name}-view`));
-    const otherLinks = ['home', 'settings', 'status', 'archive'].map(name => document.getElementById(`${name}-link`));
-
-    link.addEventListener('click', (e) => {
-        e.preventDefault();
-        others.forEach(v => { v.style.display = 'none'; });
-        otherLinks.forEach(l => l.classList.remove('active'));
-        view.style.display = 'block';
-        link.classList.add('active');
-        clearInterval(statusRefreshInterval);
-        statusRefreshInterval = null;
-        loadVideos();
-    });
-    otherLinks.forEach(l => l.addEventListener('click', () => {
-        video.pause();
-        view.style.display = 'none';
-        link.classList.remove('active');
-        // app.js não esconde os Arquivados ao mudar de vista
-        if (l.id !== 'archive-link') document.getElementById('archived-view').style.display = 'none';
-    }));
+    navigate('player', loadVideos);
 })();

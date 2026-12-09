@@ -8,4 +8,5 @@ anime-list.txt
 download-*.json
 server-queue.json
 watched.json
+schedule.json
 anime-images-cache.json
