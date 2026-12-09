@@ -20,6 +20,7 @@ const SERVICES = JSON.parse(env.SERVICES || JSON.stringify([
   { nome: 'Immich', desc: 'Fotos e vídeos', url: 'http://192.168.1.242:2283', icone: '📷' },
   { nome: 'Animes', desc: 'Downloads de animes', url: 'http://192.168.1.242:3000', icone: '🎌' },
   { nome: 'Proxmox', desc: 'Gestão do servidor', url: 'https://192.168.1.240:8006', icone: '🖥️' },
+  { nome: 'Ficheiros', desc: 'Gestor de ficheiros (como o Explorador)', url: 'http://192.168.1.242:8080', porta: 8080, icone: '📁' },
 ]));
 if (!PASSWORD) { console.error('Defina LANDING_PASSWORD'); process.exit(1); }
 

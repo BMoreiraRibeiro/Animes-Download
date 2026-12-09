@@ -5,7 +5,7 @@ async function api(url, opt) { const r = await fetch(url, opt); if (r.status ===
 async function status() {
   try {
     const d = await (await api('/api/status')).json();
-    $('svc').innerHTML = d.servicos.map(s => `<a class="card ${s.online ? 'on' : 'off'}" href="${esc(s.url)}" target="_blank" rel="noopener">
+    $('svc').innerHTML = d.servicos.map(s => `<a class="card ${s.online ? 'on' : 'off'}" href="${esc(s.porta ? `http://${location.hostname}:${s.porta}` : s.url)}" target="_blank" rel="noopener">
       <div class="ic">${esc(s.icone)}</div><b>${esc(s.nome)}</b><small>${esc(s.desc)}</small>
       <div class="st"><span class="dot"></span>${s.online ? 'Online' : 'Offline'}</div></a>`).join('');
   } catch { $('svc').innerHTML = '<p class="err-msg">Servidor indisponível</p>'; }
