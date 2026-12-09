@@ -10,7 +10,5 @@ services:
       PVE_TOKEN: ${PVE_TOKEN}          # landing@pve!botoes=segredo
       PVE_NODE: ${PVE_NODE:-pve}
       SCREEN_SSH: root@192.168.1.240
-      UPLOAD_DIR: /ficheiros
     volumes:
-      - ${FICHEIROS_DIR}:/ficheiros    # pasta que o Samba partilha como "ficheiros"
       - ./screen_key:/keys/screen_key:ro
