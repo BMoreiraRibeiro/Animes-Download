@@ -1321,45 +1321,14 @@ app.post('/api/download-all', async (req, res) => {
             });
         }
         
-        if (activeDownloadProcesses.size > 0 || downloadQueue.length > 0 || retryTimers.size > 0) {
-            return res.status(409).json({ message: 'Já existe um download em curso; espera que termine ou cancela-o' });
+        // Um trabalho por anime na fila do servidor: dá para cancelar um a um e retoma após reiniciar
+        const pending = animeList.filter(e => !isQueuedOrRunning(e.title));
+        if (pending.length === 0) {
+            return res.status(409).json({ message: 'Todos os animes já estão a descarregar ou na fila' });
         }
-        // Spawn downloader process - ele vai processar apenas animes legendados
-        // Passamos lista de títulos para filtrar via variável de ambiente
-        const animeTitles = animeList.map(e => e.title).join('||');
+        pending.forEach(e => enqueueDownload({ title: e.title, quality: e.quality, startEpisode: e.startEpisode }));
         
-        const downloaderScript = path.join(__dirname, 'anime-downloader.js');
-        const nodeExe = process.execPath || 'node';
-        const animeProcess = spawn(nodeExe, [downloaderScript], {
-            env: {
-                ...process.env,
-                DOWNLOAD_ANIME_FILTER: animeTitles  // Lista de animes para baixar
-            },
-            detached: true
-        });
-        
-        // Adicionar processo à lista de downloads ativos com chave especial
-        activeDownloadProcesses.set('__download-all__', animeProcess);
-        
-        animeProcess.stdout.on('data', (data) => {
-            console.log(`[Download All]: ${data}`);
-        });
-        
-        animeProcess.stderr.on('data', (data) => {
-            console.error(`[Download All Error]: ${data}`);
-        });
-        
-        animeProcess.on('close', (code) => {
-            console.log(`Download all process exited with code ${code}`);
-            // Remover da lista de processos ativos
-            activeDownloadProcesses.delete('__download-all__');
-            pumpDownloadQueue();
-        });
-        
-        // Don't wait for process to finish
-        animeProcess.unref();
-        
-        res.json({ success: true, message: 'Download of subtitled animes started', count: animeList.length });
+        res.json({ success: true, message: 'Download of subtitled animes started', count: pending.length });
     } catch (error) {
         console.error('Error starting download of all animes:', error);
         res.status(500).json({ error: error.message });
