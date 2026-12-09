@@ -1,0 +1,4 @@
+<!doctype html><html lang="pt-PT"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Servidor · Entrar</title><script>document.documentElement.setAttribute("data-bs-theme",localStorage.getItem("theme")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"))</script><link href="/bootstrap.min.css" rel="stylesheet"><link rel="stylesheet" href="/style.css"></head>
+<body><form class="login" id="f"><h1>🔒 Servidor</h1><input type="password" id="p" placeholder="Palavra-passe" autofocus autocomplete="current-password"><button class="pri" style="width:100%">Entrar</button><p class="err-msg" id="e"></p></form>
+<script>f.onsubmit=async ev=>{ev.preventDefault();const r=await fetch('/api/login',{method:'POST',body:JSON.stringify({password:p.value})});
+if(r.ok)location.href='/';else e.textContent=(await r.json()).erro}</script></body></html>

@@ -1,0 +1,15 @@
+services:
+  landing:
+    build: .
+    restart: unless-stopped
+    ports: ["80:8080"]   # se a porta 80 estiver ocupada, usar "8080:8080"
+    environment:
+      LANDING_PASSWORD: ${LANDING_PASSWORD}
+      SESSION_SECRET: ${SESSION_SECRET}
+      PVE_TOKEN: ${PVE_TOKEN}          # landing@pve!botoes=segredo
+      PVE_NODE: ${PVE_NODE:-pve}
+      SCREEN_SSH: root@192.168.1.240
+      UPLOAD_DIR: /ficheiros
+    volumes:
+      - ${FICHEIROS_DIR}:/ficheiros    # pasta que o Samba partilha como "ficheiros"
+      - ./screen_key:/keys/screen_key:ro
