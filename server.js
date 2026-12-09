@@ -2059,6 +2059,43 @@ process.on('unhandledRejection', (reason, promise) => {
     console.error('UNHANDLED REJECTION at:', promise, 'reason:', reason);
 });
 
+// Vistos: guardados pelo nome do ficheiro, por isso sobrevivem a arquivar, apagar e voltar a descarregar
+const WATCHED_FILE = path.join(DATA_DIR, 'watched.json');
+function loadWatched() {
+    // Um ficheiro estragado dá erro em vez de ser substituído por um vazio
+    return fs.existsSync(WATCHED_FILE) ? JSON.parse(fs.readFileSync(WATCHED_FILE, 'utf8')) : {};
+}
+app.post('/api/watched', (req, res) => {
+    const { file } = req.body || {};
+    if (typeof file !== 'string' || !file.toLowerCase().endsWith('.mp4') || file.length > 500) {
+        return res.status(400).json({ error: 'Ficheiro inválido' });
+    }
+    const watched = loadWatched();
+    watched[path.posix.basename(file)] ||= new Date().toISOString();
+    fs.writeFileSync(`${WATCHED_FILE}.tmp`, JSON.stringify(watched, null, 2));
+    fs.renameSync(`${WATCHED_FILE}.tmp`, WATCHED_FILE);
+    res.json({ ok: true });
+});
+
+// Player: lista os .mp4 descarregados e serve-os (express.static trata dos pedidos Range)
+app.get('/api/videos', (req, res) => {
+    const groups = {};
+    for (const entry of fs.readdirSync(DOWNLOAD_FOLDER, { recursive: true })) {
+        if (!entry.toLowerCase().endsWith('.mp4')) continue;
+        const file = entry.split(path.sep).join('/');
+        (groups[path.posix.dirname(file)] ||= []).push(file);
+    }
+    const watched = loadWatched();
+    res.json(Object.keys(groups).sort().map(folder => {
+        const files = groups[folder].sort((a, b) => a.localeCompare(b, 'pt', { numeric: true }));
+        return { folder, files, watched: files.filter(f => Object.hasOwn(watched, path.posix.basename(f))) };
+    }));
+});
+app.use('/videos', (req, res, next) => {
+    if (!req.path.toLowerCase().endsWith('.mp4')) return res.sendStatus(404);
+    express.static(DOWNLOAD_FOLDER)(req, res, next);
+});
+
 app.listen(PORT, () => {
   console.log(`Server is running on port ${PORT}`);
   console.log(`Open your browser at http://localhost:${PORT}`);

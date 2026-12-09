@@ -7,4 +7,5 @@ config.json
 anime-list.txt
 download-*.json
 server-queue.json
+watched.json
 anime-images-cache.json

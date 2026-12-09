@@ -19,6 +19,7 @@ server-queue.json
 # User configuration and data
 config.json
 anime-list.txt
+watched.json
 
 # OS files
 .DS_Store
