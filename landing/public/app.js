@@ -22,5 +22,7 @@ $('re').onclick = () => power('reboot', 'Reiniciar o servidor?', 'As VMs são de
 $('sh').onclick = () => power('shutdown', 'Desligar o servidor?', '⚠️ Depois de desligar NÃO é possível voltar a ligá-lo remotamente (sem Wake-on-LAN): terá de carregar no botão físico do portátil.', 'A desligar. Esta página vai deixar de responder.');
 $('out').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/'; };
 
-async function ecra(action) { const r = await api('/api/screen', { method: 'POST', headers: { 'X-Requested-With': 'landing' }, body: JSON.stringify({ action }) }); if (!r.ok) alert('Erro: ' + (await r.json()).erro); }
+const marca = e => { $('so').classList.toggle('pri', e === 'off'); $('sn').classList.toggle('pri', e === 'on'); };
+async function ecra(action) { const r = await api('/api/screen', { method: 'POST', headers: { 'X-Requested-With': 'landing' }, body: JSON.stringify({ action }) }); const d = await r.json(); if (r.ok) marca(d.estado); else alert('Erro: ' + d.erro); }
 $('so').onclick = () => ecra('off'); $('sn').onclick = () => ecra('on');
+api('/api/screen').then(r => r.json()).then(d => marca(d.estado)).catch(() => {});
