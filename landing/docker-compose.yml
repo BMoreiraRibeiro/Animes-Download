@@ -1,0 +1,14 @@
+services:
+  landing:
+    build: .
+    restart: unless-stopped
+    user: "1000:1000"   # ficheiros enviados ficam do utilizador normal, apagáveis via Samba
+    ports: ["80:8080"]   # se a porta 80 estiver ocupada, usar "8080:8080"
+    environment:
+      LANDING_PASSWORD: ${LANDING_PASSWORD}
+      SESSION_SECRET: ${SESSION_SECRET}
+      PVE_TOKEN: ${PVE_TOKEN}          # landing@pve!botoes=segredo
+      PVE_NODE: ${PVE_NODE:-pve}
+      SCREEN_SSH: root@192.168.1.240
+    volumes:
+      - ./screen_key:/keys/screen_key:ro
