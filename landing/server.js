@@ -59,6 +59,7 @@ const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 
 
 http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
+  res.on('finish', () => console.log(new Date().toISOString(), req.socket.remoteAddress, req.method, u.pathname, res.statusCode));
   try {
     if (req.method === 'POST' && u.pathname === '/api/login') {
       const ip = req.socket.remoteAddress;
