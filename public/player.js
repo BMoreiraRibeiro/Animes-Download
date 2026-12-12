@@ -82,6 +82,9 @@
             if (anime.folder.startsWith('Arquivados/')) {
                 button.insertAdjacentHTML('beforeend', '<span class="badge text-bg-secondary ms-2">Arquivado</span>');
             }
+            if (anime.files.length && anime.files.every(f => anime.watched.includes(f))) {
+                button.insertAdjacentHTML('beforeend', '<span class="badge text-bg-success ms-2">✓ Visto</span>');
+            }
             button.onclick = () => showEpisodes(anime);
             group.append(button);
         }
