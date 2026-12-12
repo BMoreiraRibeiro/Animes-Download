@@ -96,7 +96,7 @@ http.createServer(async (req, res) => {
         if (!['off', 'on'].includes(action)) return json(res, 400, { erro: 'Ação inválida' });
       }
       if (!SCREEN_SSH) return json(res, 503, { erro: 'SCREEN_SSH não configurado' });
-      const out = await new Promise((ok, ko) => require('child_process').execFile('ssh', ['-i', SSH_KEY, '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=5', SCREEN_SSH, action], { timeout: 10000 }, (e, so) => e ? ko(new Error('Falha SSH ao Proxmox')) : ok(so.trim())));
+      const out = await new Promise((ok, ko) => require('child_process').execFile('ssh', ['-i', SSH_KEY, '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=5', SCREEN_SSH, action], { timeout: 10000 }, (e, so, se) => { console.log(new Date().toISOString(), 'screen', action, e ? `ERRO ${e.message} ${se}` : `ok ${so.trim()}`); e ? ko(new Error('Falha SSH ao Proxmox')) : ok(so.trim()); }));
       return json(res, 200, { ok: true, estado: action === 'status' ? out : action });
     }
     json(res, 404, { erro: 'Não encontrado' });
