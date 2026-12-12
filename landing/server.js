@@ -76,7 +76,7 @@ http.createServer(async (req, res) => {
     if (u.pathname === '/style.css' || u.pathname === '/bootstrap.min.css') { res.writeHead(200, { 'Content-Type': types['.css'] }); return fs.createReadStream(path.join(__dirname, 'public', u.pathname)).pipe(res); }
     if (!okSession(cookie(req))) return json(res, 401, { erro: 'Sessão expirada' });
 
-    if (u.pathname === '/app.js') { res.writeHead(200, { 'Content-Type': types['.js'] }); return fs.createReadStream(path.join(__dirname, 'public/app.js')).pipe(res); }
+    if (u.pathname === '/app.js') { res.writeHead(200, { 'Content-Type': types['.js'], 'Cache-Control': 'no-store' }); return fs.createReadStream(path.join(__dirname, 'public/app.js')).pipe(res); }
     if (req.method === 'POST' && u.pathname === '/api/logout') return json(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; Max-Age=0; Path=/' });
     if (u.pathname === '/api/status') {
       const out = await Promise.all(SERVICES.map(async s => ({ ...s, online: await probe(s.url) })));
